@@ -71,7 +71,7 @@ cd ~/esp-robot
 确认 ROS 2 版本并加载环境：
 
 ```bash
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 printenv ROS_DISTRO
 ```
 
@@ -81,7 +81,7 @@ WSLg 可用时，RViz2 可以直接显示。如果没有图形界面，需要配
 
 ```bash
 cd ~/esp-robot/pc/arm_stack/ros2_ws
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 rosdep update
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
@@ -91,7 +91,7 @@ source install/setup.bash
 每次重新打开终端后都要执行：
 
 ```bash
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 source ~/esp-robot/pc/arm_stack/ros2_ws/install/setup.bash
 ```
 
@@ -108,7 +108,7 @@ ros2 pkg prefix arm_control
 
 ```bash
 cd ~/esp-robot/pc/arm_stack/ros2_ws
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 source install/setup.bash
 ros2 launch arm_description display.launch.py
 ```
@@ -126,7 +126,7 @@ ros2 launch arm_description display.launch.py
 终端 B：
 
 ```bash
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 source ~/esp-robot/pc/arm_stack/ros2_ws/install/setup.bash
 ros2 launch arm_control driver.launch.py use_sim_backend:=true
 ```
@@ -134,7 +134,7 @@ ros2 launch arm_control driver.launch.py use_sim_backend:=true
 终端 C：
 
 ```bash
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 source ~/esp-robot/pc/arm_stack/ros2_ws/install/setup.bash
 ros2 launch arm_description display.launch.py
 ```
@@ -204,7 +204,7 @@ esp32_udp_host: "<ESP32 的局域网 IP>"
 启动：
 
 ```bash
-source /opt/ros/<发行版>/setup.bash
+source /opt/ros/lyrical/setup.bash
 source ~/esp-robot/pc/arm_stack/ros2_ws/install/setup.bash
 ros2 launch arm_debug visual_debug.launch.py \
   control_config:=<安装后的配置文件路径>
