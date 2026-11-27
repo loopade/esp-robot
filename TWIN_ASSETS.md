@@ -1,13 +1,17 @@
 # 整机孪生资产清单（任务 E）
 
-本清单归档当前 Fusion 导出物，供干净环境恢复同版模型。它是**资产盘点**，不是 RViz 验收报告：本轮没有运行 ROS 2，也没有录制帧可喂入离线视图。凡未实测的结论均标为待确认。
+> **更正（2026-11-27）：本文归档的是旧导出物，已被项目主人确认落后，不是当前孪生基线。**
+> 权威来源是 Fusion 360 中的最新装配，通过 `A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2` 导出。
+> 底盘尚未在 Fusion 中处理完成，整机导出未开始。下面第 2–7 节只作为旧版本的历史盘点保留，**不得据此宣称整机孪生已完成或按它拼装模型**。
 
-## 1. 当前结论
+本清单归档当时可找到的 Fusion 导出物。它是**资产盘点**，不是 RViz 验收报告：本轮没有运行 ROS 2，也没有录制帧可喂入离线视图。凡未实测的结论均标为待确认。
 
-- 机械臂部分有可归档的 ROS 2 包：`arm_description`，16 个 STL、Xacro、RViz 配置和启动文件齐全。
+## 1. 旧版本盘点结论（仅供参考）
+
+- 当时机械臂部分有可归档的 ROS 2 包：`arm_description`，16 个 STL、Xacro、RViz 配置和启动文件齐全。
 - 整机部分**缺件**：底盘只有 `.3mf`，没有转成 STL/URDF；电池、鹅型壳、Astra 相机、手机都没有导出网格；没有 GLB。
 - Fusion 装配审计不是一棵以 `底盘` 为根的树：接地实例是 `手机:1`，根候选是 `底盘:1`，`is_tree_candidate=false`、`base_link_reachable=false`。没有闭环和多父节点。
-- 因此任务 E 目前为**资产归档完成，整机离线视图未完成**。不能把“机械臂能显示”冒充“整机孪生已通”。
+- 这些结论不构成任务 E 的验收；项目主人已明确这些模型落后，后续一律从最新 Fusion 装配重新导出。
 
 ## 2. 资产位置
 
@@ -90,3 +94,11 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 整机模型：补齐底盘/相机/外壳/手机资产并确定唯一根节点。
 - `visual_debug.launch.py` 的路径修正，以及修正后的 ROS 2 构建验证。
 - 实物静态姿态：零位照片、轴正方向、一个已知长度的尺量结果。
+
+## 8. 正确导出路径（覆盖以上旧结论）
+
+- 唯一权威源：Fusion 360 中打开的最新装配。当前活动文档标题为 `机械臂`，仅是机械臂；整机需先完成底盘并处理根节点，再导出。
+- 唯一导出器：`A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2`。它自身的 `utils.export_stl()` 负责按 occurrence 导出网格，`Write` 模块负责 URDF/Xacro/launch。**禁止手工逐个导出 STL 再自行拼装 URDF**。
+- 通过本机 `http://127.0.0.1:27182/mcp` 连接 Fusion 后，调用该导出器的 `Joint.make_joints_dict()`、`Link.make_inertial_dict()`、`Write.write_*()` 和 `utils.export_stl()`，避开原脚本的弹窗和文件夹选择框； Gazebo 版本按 Fusion 装配实际选择，不得凭旧包猜测。
+- 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
+- 底盘未处理完成前，不写“整机孪生已通”；E 的验收只能在整机装配导出并离线加载成功后进行。
