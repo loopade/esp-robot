@@ -1,0 +1,202 @@
+# 控制基线快照（任务 A）
+
+本文冻结“当前已跑通的网页人工控制”的**源码行为基线**，供后续改动对照。它不是实车验收报告：本次整理没有连接设备，也没有抓到真实报文。凡标 `[源码]` 的内容来自代码，可直接复核；凡标 `[待采集]` 的内容必须由项目主人在台架或实车上补录，不得凭推测填写。
+
+## 1. 基线标识
+
+| 项 | 值 |
+|---|---|
+| 源码基线 | `f583afe61392354e6e311dcb44c2974c08059a64`（`main`，2026-11-27） |
+| 工作区状态 | 快照时 `git status` 干净 |
+| 已跑通能力 | 项目主人确认：Web 人工控制底盘和机械臂各舵机 |
+| 未确认能力 | ROS 发令、手机接管、相机融合、自动任务；均不在本快照范围内 |
+| 实际烧录固件 | `[待采集]` 仓库内未找到编译产物，无法从源码确认车上 firmware 的版本或哈希 |
+| Wi-Fi 配置 | 本机 `chassis/.cargo/config.toml` 未在仓库中，仓库仅有 `config.example.toml`；SSID/密码不入库 |
+
+## 2. 启动入口
+
+| 位置 | 命令 / 入口 | 说明 |
+|---|---|---|
+| PC 控制台 | `cd pc\control_center` 后 `cargo run --release -- web` | 绑定 `127.0.0.1:8080`，启动时同时拉起控制、遥测、发现三个线程 |
+| PC 监视 | `cargo run --release -- monitor` | 打印收到的遥测原始 JSON，用于抓样本 |
+| PC 底盘 CLI | `cargo run --release -- drive LEFT RIGHT SECONDS` | 直接发底盘 multicast 包，结束后发 10 个停车包 |
+| PC 机械臂 CLI | `cargo run --release -- arm HOST J1 J2 J3 J4 J5` | 参数为角度，发送前转成弧度 |
+| ESP32 固件 | `chassis/src/main.rs` 的 `main()` | 启动 Wi-Fi、机械臂 worker 与 `drive_task`；默认 feature 为 `chassis,arm` |
+| 固件构建 | `cd chassis` 后 `cargo +esp build --release --target xtensa-esp32-espidf` | 可分别用 `--no-default-features --features chassis` 或 `--features arm` |
+
+`[待采集]` 记录实际烧录时间、烧录命令、芯片标识/局域网 IP、以及当时对应的源码提交。
+
+## 3. 网络与端口
+
+| 用途 | 地址 | 方向 | 来源 |
+|---|---|---|---|
+| 底盘控制 | `239.255.42.99:4210` | PC → ESP32 | `[源码]` |
+| 底盘遥测 | `239.255.42.99:4211` | ESP32 → PC | `[源码]` |
+| 机械臂遥测 | `239.255.42.99:4211` | ESP32 → PC | `[源码]` |
+| 发现 hello | `239.255.42.99:4209`，机械臂另发一份到 `:4211` | ESP32 → PC | `[源码]` |
+| 机械臂目标 | `<ESP32 IP>:8888` 单播 | PC → ESP32 | `[源码]` |
+| Web 控制台 | `127.0.0.1:8080` | 浏览器 ↔ PC 控制程序 | `[源码]` |
+
+注意：底盘与机械臂共用 `:4211`，代码里两个非 hello 包可能交替覆盖同一个 payload。这是后续任务 D 要修的现状，不是本快照要改的内容。
+
+## 4. 底盘控制包（11 字节）
+
+`[源码]` 布局来自 `pc/control_center/src/main.rs::packet` 与 `chassis/src/main.rs::parse_packet`：
+
+| 偏移 | 长度 | 字段 | 类型 | 说明 |
+|---|---:|---|---|---|
+| 0 | 4 | 魔数 | ASCII | 固定 `AUT1` |
+| 4 | 2 | sequence | u16 小端 | 每次发送递增，回绕；新包判定为差值落在 `1..0x7fff` |
+| 6 | 2 | left | i16 小端 | 裁剪到 `-1000..1000` |
+| 8 | 2 | right | i16 小端 | 裁剪到 `-1000..1000` |
+| 10 | 1 | armed | u8 | 最低位为 1 表示使能 |
+
+`[源码]` 网页把按钮映射成左右轮功率：前进 `[1,1]`、后退 `[-1,-1]`、左转 `[-1,1]`、右转 `[1,-1]`，再乘滑杆值 50–850。这是**差动功率指令，不是 m/s**，不能直接换算车速。
+
+`[源码]` 时间行为：网页按住按钮约每 100 ms 续令一次；PC 每 20 ms 发一次底盘包；PC 侧 350 ms 无更新解除使能；ESP32 侧 300 ms 无有效包目标清零并拉低 EN；上电后代码默认允许约 5 s 的 30% 受限前进自测，收到有效包会提前结束。该自测行为必须在架空或动力隔离条件下核实。`[待采集]` 实测切断输出时间与车体停稳时间。
+
+`[源码]` GPIO 与极性来自 `chassis/src/main.rs::drive_task`：
+
+| 信号 | GPIO | 备注 |
+|---|---:|---|
+| 左前进 | 25 | LEDC channel0 |
+| 左后退 | 26 | LEDC channel1 |
+| 右前进 | 32 | LEDC channel2 |
+| 右后退 | 33 | LEDC channel3 |
+| 左 EN | 27 | 低电平关闭 |
+| 右 EN | 14 | 低电平关闭 |
+| 左右极性 | `+1 / +1` | 代码假设；实际前进方向 `[待确认]` |
+| PWM | 20 kHz、10 bit | 最大占空比限制 85%，每周期斜率 45 |
+
+## 5. 机械臂通道与映射
+
+`[源码]` 来自 `chassis/src/arm.rs` 与 `chassis/src/arm_firmware.rs`：
+
+| 关节 | PCA9685 通道 | 方向符号 | 角度偏移 | 关节限位 | 舵机范围 | 脉宽 |
+|---|---:|---:|---:|---|---|---|
+| joint_1 | CH0 | -1 | +90° | -90°..90° | 0°..180° | 500..2500 µs |
+| joint_2 | CH1 | -1 | +90° | -90°..90° | 0°..180° | 500..2500 µs |
+| joint_3 | CH2 | +1 | +90° | -90°..90° | 0°..180° | 500..2500 µs |
+| joint_4 | CH3 | +1 | +90° | -90°..90° | 0°..180° | 500..2500 µs |
+| joint_5 | CH4 | +1 | +90° | -90°..90° | 0°..180° | 500..2500 µs |
+| 固定输出 | CH12 | — | — | 固定 90° | 0°..180° | 500..2500 µs |
+
+PCA9685 地址 `0x40`，I²C 为 GPIO21/SDA、GPIO22/SCL、100 kHz。`joint_goal.position` 在 JSON/HTTP 里是**弧度**，固件按数组顺序转度，不按 `name` 重排，也不采用来包 `seq`。`speed_scale` 范围 0.1–3.0。`current_deg` 是轨迹估计值，不是轴角传感器读数。
+
+NVS 命名空间 `arm_pose` 保存 `startup`（5 个 f32 度）和 `joint_limits`（5 组 min/max f32 度）。`[待采集]` 实体零位照片、各轴正方向、线序照片、断电后机械位置。
+
+## 6. HTTP 与遥测样例（源码结构，非现场抓包）
+
+以下用于说明字段和单位，不是从运行设备抓下来的样本。现场抓包步骤见第 7 节。
+
+底盘前进按钮按住时的一次请求 `[源码]`：
+
+```http
+POST /api/control HTTP/1.1
+Content-Type: application/json
+
+{"left":300,"right":300,"armed":true}
+```
+
+响应：
+
+```json
+{"ok":true}
+```
+
+急停请求与响应：
+
+```http
+POST /api/stop HTTP/1.1
+Content-Type: application/json
+
+{}
+```
+
+```json
+{"ok":true}
+```
+
+`GET /api/state` 的字段结构 `[源码]`；未收到遥测时 `telemetry`/`peer`/`telemetry_age_ms` 为 `null`：
+
+```json
+{
+  "command": {"left": 0, "right": 0, "armed": false},
+  "telemetry": null,
+  "peer": null,
+  "telemetry_age_ms": null,
+  "online": false,
+  "devices": []
+}
+```
+
+底盘遥测 JSON `[源码]`：
+
+```json
+{"v":1,"seq":0,"source":"stop","auto":true,"target_left":0,"target_right":0,"pwm_left":0,"pwm_right":0}
+```
+
+`source` 可能为 `boot-test`、`computer`、`stop`。
+
+机械臂目标请求 `[源码]`（`position` 为弧度，`host` 是占位符，实际 IP 待采集）：
+
+```http
+POST /api/arm HTTP/1.1
+Content-Type: application/json
+
+{"host":"<ESP32-IP>","position":[0,0,0,0,0],"speed_scale":1.0}
+```
+
+机械臂遥测 JSON `[源码]`：
+
+```json
+{
+  "type": "joint_state",
+  "seq": 0,
+  "current_deg": [0,0,0,0,0],
+  "target_deg": [0,0,0,0,0],
+  "speed_scale": 1.0,
+  "startup_calibrated": false,
+  "startup_deg": [0,0,0,0,0],
+  "min_angle_deg": [-90,-90,-90,-90,-90],
+  "max_angle_deg": [90,90,90,90,90]
+}
+```
+
+发现包 `[源码]`：
+
+```json
+{"type":"hello","device":"arm","name":"arm-esp32","control_port":8888}
+```
+
+## 7. 现场采集清单（尚未执行）
+
+按顺序补录；过程中底盘架空、机械臂支撑，不让人或物进入运动范围。
+
+1. 启动 Web：`cd pc\control_center` 后 `cargo run --release -- web`。
+2. 保存一次真实请求/响应：
+
+   ```powershell
+   curl.exe -sS -X POST http://127.0.0.1:8080/api/control -H "Content-Type: application/json" -d '{"left":300,"right":300,"armed":true}' | Out-File -Encoding utf8 baseline_control_response.json
+   curl.exe -sS http://127.0.0.1:8080/api/state | Out-File -Encoding utf8 baseline_state_sample.json
+   ```
+
+3. 保存 10 秒真实遥测：
+
+   ```powershell
+   cargo run --release -- monitor > baseline_telemetry_sample.txt
+   ```
+
+   按 Ctrl+C 结束，确认文件中有底盘 `v:1` 包和机械臂 `joint_state` 包。
+
+4. 拍照并记录：接线全景、PCA9685 CH0–CH4/CH12 线序、电机驱动接线、急停/断能方式、ESP32 IP、芯片标识、烧录时的源码提交。
+5. 在架空条件测一次：松开按钮后输出归零时间、车体完全停稳时间、拔 Wi-Fi 后停车行为；记录实测值，不写“通过”除非当场看到。
+6. 将以上文件与记录归入本仓库或本仓库约定的附件位置；若涉及 IP/MAC 等内部信息，确认是否适合入库。
+
+## 8. 当前已知风险（不是本快照要修的）
+
+- PC 空闲时也每 20 ms 发停车包；手机接管前必须先解决控制权竞争。
+- 页面“急停”只清底盘指令，不停机械臂在途轨迹。
+- `/api/arm` 忽略 UDP 发送错误，HTTP 200 不代表 ESP32 已收到。
+- ROS 桥发 `positions_deg`，合并固件期望 `position` 弧度；Web 已跑通不能证明 ROS 发令已通。
+- 上电自测会让底盘前进约 5 s；未架空前不要给驱动上电。
