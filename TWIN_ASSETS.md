@@ -1,10 +1,9 @@
 # 整机孪生资产清单（任务 E）
 
-> **更正（2026-11-27）：本文归档的是旧导出物，已被项目主人确认落后，不是当前孪生基线。**
-> 权威来源是 Fusion 360 中的最新装配，通过 `A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2` 导出。
-> 底盘尚未在 Fusion 中处理完成，整机导出未开始。下面第 2–7 节只作为旧版本的历史盘点保留，**不得据此宣称整机孪生已完成或按它拼装模型**。
+> **2026-11-27 更新：整机已从 Fusion 360 最新装配重新导出成功。** 唯一权威源是 Fusion 文档 `机械臂`，唯一导出器是 `A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2`；最终包已安装到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，旧包备份为 `arm_description_legacy_20261127`。
+> 本轮只完成导出与结构校验，**没有在 ROS 2 中加载/RViz 显示，也没有录制帧**，因此任务 E 的离线视图验收仍未完成。
 
-本清单归档当时可找到的 Fusion 导出物。它是**资产盘点**，不是 RViz 验收报告：本轮没有运行 ROS 2，也没有录制帧可喂入离线视图。凡未实测的结论均标为待确认。
+本清单记录资产位置、结构、缺件和验证状态。凡未实测的结论均标为待确认。
 
 ## 1. 旧版本盘点结论（仅供参考）
 
@@ -17,11 +16,12 @@
 
 | 资产 | 位置 | 说明 |
 |---|---|---|
-| 机械臂 ROS 2 包 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description` | 唯一源；按项目约定不进 Git |
+| 整机 ROS 2 包 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description` | 2026-11-27 从最新 Fusion 装配导出；20 关节、21 link、24 STL；按项目约定不进 Git |
+| 旧包备份 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description_legacy_20261127` | 被确认落后的旧导出物，仅供回溯 |
 | 工作区入口 | `A:\Develop\esp-robot\pc\arm_stack\ros2_ws\src\arm_description` | Junction，目标已核实为上面的 D 盘目录 |
-| 底盘外壳 | `D:\OneDrive\Design\3D\机械臂\底盘.3mf` | 未转网格，未进 URDF |
-| Fusion 装配审计 | `C:\Users\ming8\Desktop\fusion_tree_report.json` | 只读脚本产物，未进 Git；哈希已记入清单 |
-| 哈希清单 | `twin_assets.sha256` | 前 34 行相对 `arm_description`，末 2 行以 `EXTERNAL/` 标记外部文件 |
+| 底盘外壳 | `D:\OneDrive\Design\3D\机械臂\底盘.3mf` | 原始 3mf；URDF 中已使用导出的 `meshes/base_link.stl` |
+| Fusion 装配审计 | `C:\Users\ming8\Desktop\fusion_tree_report.json` | 旧版只读审计，未进 Git；哈希仍记在清单中 |
+| 哈希清单 | `twin_assets.sha256` | 41 行相对 `arm_description`，末 2 行以 `EXTERNAL/` 标记外部文件 |
 
 重新导出时**直接覆盖 D 盘目录**，不要在主项目下新建第二份 `arm_description`。Junction 检查命令：
 
@@ -103,15 +103,25 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
 - 底盘未处理完成前，不写“整机孪生已通”；E 的验收只能在整机装配导出并离线加载成功后进行。
 
-## 9. 2026-11-27 导出器试跑结果（未产出可用包）
+## 9. 2026-11-27 最终导出结果
 
-通过 `http://127.0.0.1:27182/mcp` 连接 Fusion，活动文档 `机械臂` 含底盘、鹅型壳、Astra、电池、手机和机械臂，共 22 个组件、21 个顶层实例、11 个关节。调用导出器自身的 `Joint.make_joints_dict()` / `Link.make_inertial_dict()` 成功，得到 19 个关节、21 个 link 惯量且包含 `base_link`；随后 `Write.write_urdf_sim()` 抛 `KeyError: 'base_link_1'`，导出中止，临时目录里的包不完整，未覆盖 D 盘现有包。
+通过 `http://127.0.0.1:27182/mcp` 连接 Fusion 文档 `机械臂`，使用导出器自身的 `Joint` / `Link` / `Write` / `utils.export_stl()` 完成导出。位置未改，只调整了刚体连接与根组件映射。
 
-这不是手工拼装能绕过的失败，而是模型拓扑还没整理好：
+**结构（已校验）**
+- 唯一根：`base_link` = 底盘实例（`底盘:1`，5.12 kg，3 个实体），对应网格 `meshes/base_link.stl`。
+- 机械臂安装板 `base_link:1`（0.59 kg）作为 `base_link_1`，是根的子 link，对应 `meshes/base_link_1.stl`。
+- 同一层的子 link：`电池_1`、`astra_v1_1`（相机）、`鹅型壳_1`、`手机_1` 均挂在 `base_link` 下。
+- 机械臂链：`base_link → base_link_1 → MG996R.SLDPRT_1 → J1主动齿轮_1`，以及 `base_link_1 → J1中心轴_1 → J1从动齿轮_1 → J2底座_1 → J2臂_1 → J3臂_1 → 夹爪_1` 等；共 20 关节、21 link。
+- 校验结果：`MISSING_CHILD` 为空，`ROOTS` 只有 `base_link`。
 
-1. `刚性 44` 把 `底盘_1` 作为父、`base_link_1` 作为子；惯量表只有 `base_link`，没有 `base_link_1`。同时 `底盘_1` 没有任何父关节，形成第二个根。
-2. `刚性 46` 引用 `Astra_1`，惯量表对应的是 `astra_v1_1`；`astra v1` 是含子组件的空壳组件，违反导出器“组件只装实体、不嵌套组件”的前提。
-3. `手机_1` 和 `astra_v1_1` 有惯量但没有任何关节连到树里。
-4. 齿轮从动关节的 `mimic multiplier` 仍是 `+1.0`，需在运动验证后再确认符号。
+**导出器改动**
+- 原导出器把组件名 `base_link` 写死为 URDF 根；Fusion 接口不允许改名。已在导出器增加 `FUSION_URDF_ROOT_COMPONENT` 环境变量（默认 `base_link`，本次设为 `底盘`），`Link.py` / `Joint.py` / `utils.py` .read 到该配置。此项改动在 `A:\Develop\fusion360-urdf-ros2`，尚未提交。
+- 齿轮 `mimic multiplier` 仍是 `+1.0`，符号待运动验证；不要仅凭 CAD 判断。
 
-收口条件：在 Fusion 里把 `base_link` 变成唯一根，去掉重复的 `base_link` 子实例，展平 `astra v1` 嵌套，给底盘/相机/手机补上到 `base_link` 的刚性关节，再重跑第 8 节的导出器路径。在此之前不宣称 E 完成。
+**产物**
+- 41 个文件、24 个 STL，含底盘、相机、手机、鹅壳、电池和全部机械臂件。
+- `urdf/机械臂.xacro`、`urdf/机械臂.gazebo`、`urdf/机械臂.ros2control`、display/gazebo launch、RViz 配置齐全。
+- `twin_assets.sha256` 已按新包重新生成；旧包备份在 `arm_description_legacy_20261127`。
+
+**未完成**
+- 未在 ROS 2 中 `colcon build` / RViz 加载，未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的离线视图验收仍未完成。
