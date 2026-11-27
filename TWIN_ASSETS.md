@@ -102,3 +102,16 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 通过本机 `http://127.0.0.1:27182/mcp` 连接 Fusion 后，调用该导出器的 `Joint.make_joints_dict()`、`Link.make_inertial_dict()`、`Write.write_*()` 和 `utils.export_stl()`，避开原脚本的弹窗和文件夹选择框； Gazebo 版本按 Fusion 装配实际选择，不得凭旧包猜测。
 - 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
 - 底盘未处理完成前，不写“整机孪生已通”；E 的验收只能在整机装配导出并离线加载成功后进行。
+
+## 9. 2026-11-27 导出器试跑结果（未产出可用包）
+
+通过 `http://127.0.0.1:27182/mcp` 连接 Fusion，活动文档 `机械臂` 含底盘、鹅型壳、Astra、电池、手机和机械臂，共 22 个组件、21 个顶层实例、11 个关节。调用导出器自身的 `Joint.make_joints_dict()` / `Link.make_inertial_dict()` 成功，得到 19 个关节、21 个 link 惯量且包含 `base_link`；随后 `Write.write_urdf_sim()` 抛 `KeyError: 'base_link_1'`，导出中止，临时目录里的包不完整，未覆盖 D 盘现有包。
+
+这不是手工拼装能绕过的失败，而是模型拓扑还没整理好：
+
+1. `刚性 44` 把 `底盘_1` 作为父、`base_link_1` 作为子；惯量表只有 `base_link`，没有 `base_link_1`。同时 `底盘_1` 没有任何父关节，形成第二个根。
+2. `刚性 46` 引用 `Astra_1`，惯量表对应的是 `astra_v1_1`；`astra v1` 是含子组件的空壳组件，违反导出器“组件只装实体、不嵌套组件”的前提。
+3. `手机_1` 和 `astra_v1_1` 有惯量但没有任何关节连到树里。
+4. 齿轮从动关节的 `mimic multiplier` 仍是 `+1.0`，需在运动验证后再确认符号。
+
+收口条件：在 Fusion 里把 `base_link` 变成唯一根，去掉重复的 `base_link` 子实例，展平 `astra v1` 嵌套，给底盘/相机/手机补上到 `base_link` 的刚性关节，再重跑第 8 节的导出器路径。在此之前不宣称 E 完成。
