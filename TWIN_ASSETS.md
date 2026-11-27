@@ -108,19 +108,19 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 通过 `http://127.0.0.1:27182/mcp` 连接 Fusion 文档 `机械臂`，使用导出器自身的 `Joint` / `Link` / `Write` / `utils.export_stl()` 完成导出。位置未改，只调整了刚体连接与根组件映射。
 
 **结构（已校验）**
-- 唯一根：`base_link` = 底盘实例（`底盘:1`，5.12 kg，3 个实体），对应网格 `meshes/base_link.stl`。这是 ROS 固定约定，根 link 就叫 `base_link`。
-- 机械臂安装板 `base_link:1`（0.59 kg）改名为 `arm_base_link`，是根的子 link，对应 `meshes/arm_base_link.stl`。它是机械臂链的起点，名字必须和根区分开；不再使用含糊的 `base_link_1`。
+- 唯一根：`base_link` = 底盘实例（`base_link:1`，5.12 kg，3 个实体），对应网格 `meshes/base_link.stl`。这是 ROS 固定约定，根 link 就叫 `base_link`。
+- 机械臂安装板 `arm_base_link:1`（0.585 kg）作为 `arm_base_link_1`，是根的子 link，对应 `meshes/arm_base_link_1.stl`。它是机械臂链的起点，与根区分开。
 - 同一层的子 link：`电池_1`、`astra_v1_1`（相机）、`鹅型壳_1`、`手机_1` 均挂在 `base_link` 下。
-- 机械臂链：`base_link → arm_base_link → MG996R.SLDPRT_1 → J1主动齿轮_1`，以及 `arm_base_link → J1中心轴_1 → J1从动齿轮_1 → J2底座_1 → J2臂_1 → J3臂_1 → 夹爪_1` 等；共 20 关节、21 link。
+- 机械臂链：`base_link → arm_base_link_1 → MG996R.SLDPRT_1 → J1主动齿轮_1`，以及 `arm_base_link_1 → J1中心轴_1 → J1从动齿轮_1 → J2底座_1 → J2臂_1 → J3臂_1 → 夹爪_1` 等；共 20 关节、21 link。
 - 校验结果：`MISSING_CHILD` 为空，`ROOTS` 只有 `base_link`。
 
 **命名规范（2026-11-27 定稿）**
-- 底盘 = `base_link`（根，不可改）；机械臂安装板 = `arm_base_link`。两者都是刚体安装在底盘上，位置来自 Fusion，不动。
-- 改名在导出器脚本里做，不改 Fusion 模型组件名（Fusion 接口也不允许改）。映射唯一入口是导出器 `utils.urdf_link_name()`：显式别名 > 根组件（`base_link`）> 清洗后的 occurrence 名。`Link.py` 的惯量表、`Joint.py` 的 parent/child、`utils.export_stl()` 的 STL 文件名都走这个函数，保证 link 名与网格名一致。
-- 本次调用参数：`FUSION_URDF_ROOT_COMPONENT=底盘`、`FUSION_URDF_LINK_ALIASES={"base_link":"arm_base_link"}`。别名是 JSON，可继续为其他 occurrence 加名，无需动模型。
+- 底盘组件名 = `base_link`（根，ROS 约定）；机械臂安装板组件名 = `arm_base_link`。两个名字都由项目主人在 Fusion 里直接改好，导出器按默认规则工作，不需要任何环境变量或别名。
+- URDF link 名由 occurrence 名清洗得到，带 `:1` 后缀，所以安装板在 URDF 里是 `arm_base_link_1`，与其他 link（`J2底座_1` 等）风格一致；网格名与 link 名一致。
+- 曾尝试的 `FUSION_URDF_LINK_ALIASES` 别名机制已撤销，最终以 Fusion 里的组件名为准。导出器只保留 `FUSION_URDF_ROOT_COMPONENT`（默认 `base_link`），本次也未设置。
 
 **导出器改动**
-- 原导出器把组件名 `base_link` 写死为 URDF 根。已增加 `FUSION_URDF_ROOT_COMPONENT` 与 `FUSION_URDF_LINK_ALIASES` 两个环境变量，`Link.py` / `Joint.py` / `utils.py` 统一通过 `utils.urdf_link_name()` 读取。改动在 `A:\Develop\fusion360-urdf-ros2`。
+- 保留 `FUSION_URDF_ROOT_COMPONENT` 环境变量（默认 `base_link`），改动在 `A:\Develop\fusion360-urdf-ros2`。
 - 齿轮 `mimic multiplier` 仍是 `+1.0`，符号待运动验证；不要仅凭 CAD 判断。
 
 **产物**
