@@ -454,7 +454,10 @@ while ($true) {
     $rt = Normalize-Trigger -Value $gamepad.bRightTrigger
 
     # Arcade drive: left stick Y is throttle and X is steering.
-    $throttle = -$ly
+    # XInput sThumbLY is positive when the stick is pushed UP, and the chassis
+    # protocol uses positive = forward, so no negation here. Negating it flips
+    # forward/backward while leaving the steering differential intact.
+    $throttle = $ly
     $turn = $lx
     $leftDrive = $throttle + $turn
     $rightDrive = $throttle - $turn
