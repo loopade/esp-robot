@@ -98,7 +98,8 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 ## 8. 正确导出路径（覆盖以上旧结论）
 
 - 唯一权威源：Fusion 360 中打开的最新装配。当前活动文档标题为 `机械臂`，仅是机械臂；整机需先完成底盘并处理根节点，再导出。
-- 唯一导出器：`A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2`。它自身的 `utils.export_stl()` 负责按 occurrence 导出网格，`Write` 模块负责 URDF/Xacro/launch。**禁止手工逐个导出 STL 再自行拼装 URDF**。
+- 唯一导出器：**Fusion 实际加载的那份**，`C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`。它自身的 `utils.export_stl()` 负责按 occurrence 导出网格，`Write` 模块负责 URDF/Xacro/launch。**禁止手工逐个导出 STL 再自行拼装 URDF**。
+- `A:\Develop\fusion360-urdf-ros2` 是同一项目的另一条分支快照（314 行版 `core/Joint.py`），与上面实际运行的那份（353 行）已经分叉，**它不是当前包的来源**，不要再从那目录导出。2026-11-29 的三个几何修复只落在 AppData 那份里（原件备份 `Joint.py.bak_20261129`、`Write.py.bak2_20261129`）。
 - 通过本机 `http://127.0.0.1:27182/mcp` 连接 Fusion 后，调用该导出器的 `Joint.make_joints_dict()`、`Link.make_inertial_dict()`、`Write.write_*()` 和 `utils.export_stl()`，避开原脚本的弹窗和文件夹选择框； Gazebo 版本按 Fusion 装配实际选择，不得凭旧包猜测。
 - 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
 - 底盘未处理完成前，不写“整机孪生已通”；E 的验收只能在整机装配导出并离线加载成功后进行。
@@ -186,11 +187,12 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 用户重新建模后重新导出。这次没有靠眼睛看 RViz，而是把 Fusion 里 21 个 occurrence 的完整变换矩阵 dump 出来，对 URDF 做正向运动学逐件比对（位置 + 姿态），并逐关节实测转向。
 
-**修掉的三个导出器 bug**（都在 `core/Joint.py`，已写回 `C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，原件备份为 `Joint.py.bak_20261129`）
+**修掉的四个导出器 bug**（`core/Joint.py` 三个、`core/Write.py` 一个，已写回 `C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，原件备份为 `Joint.py.bak_20261129`）
 
 1. **link 原点取了 joint origin**。`joint_origin` 用的是 `geometryOrOriginTwo.origin`（约束点，可能落在构件任意位置），而 STL 是按 occurrence 本地坐标导出的，两者不是同一坐标系。每段 link 相对自己的 mesh 错位几毫米到几十毫米，沿链累积后整条臂散架。改成用 `occurrenceOne.transform.translation`（子件 occurrence 原点）。
 2. **万向锁导致 rpy 出错**。`relative_rpy` 的退化分支判据是 `cos(pitch) > 1e-8`，而 `joint_4` 的真实相对旋转是精确的 `Ry(−90°)`，算出的 `cos(pitch)=1.8e-7` 刚好越过阈值，于是用 `atan2(1e-15 噪声, 1e-16 噪声)` 解出 `(−88.7°, −90°, −88.2°)`，拼回去偏 **177°**。夹爪一直歪着就是这个原因，跟 J1 没关系。改成同时给「常规分解」和「roll=0 退化分解」两个候选，取重建误差更小的。
 3. **`<axis>` 用的是模型空间方向**。Fusion 的 `rotationAxisVector` / `slideDirectionVector` 返回的是模型世界坐标系方向，而 URDF 要求写在子连杆坐标系里。实测七个关节的返回值全部等于世界轴。新增 `axis_in_child()`，左乘子件旋转的转置后再归一化。
+4. **`<mimic>` 原本完全缺失**。原版导出器不生成 mimic，每次导出后要手工补两行，重导出就会丢。现在 `Joint.make_joints_dict()` 会在第二遍扫描里按 `*_slave` 命名自动生成：主关节取去掉 `_slave` 的同名关节，`offset=0`，倍率符号看两轴模型空间方向的点积（同向 `−1`、反向 `+1`），再由 `Write.write_joint_urdf()` 写进 XML。
 
 **验收结果**
 
@@ -207,5 +209,9 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 **踩坑记录**
 - Fusion 的 Python 进程常驻，改了磁盘上的导出器代码必须清 `sys.modules` 里的 `FusionUrdf*` 才生效，否则跑的还是内存里的旧模块。
-- 导出器不生成 `<mimic>`。本次导出后手工补了两行（`−1.0`），以后每次重新导出都要补，或改导出器按 `*_slave` 自动生成。
+- **`<mimic>` 现在由导出器自动生成**，不再需要导出后手工补：
+  - 关节名以 `_slave` 结尾时，自动跟随去掉后缀的主关节，`offset=0`；
+  - 倍率符号取主从两轴**模型空间方向**的点积：同向取 `−1`（啮合齿轮必然反向转），反向取 `+1`；
+  - 两轴斜交（锥齿轮）只凭几何判不出来，会打印 `[warn]` 并按 `−1` 生成，必须人工核对。
+  - 本次结果：`joint_1_slave ← joint_1 × −1.0`、`joint_5_slave ← joint_5 × −1.0`，与 `joint_5_slave` 的 `−15…+90` 限位正好自洽。
 - 旧包备份：`arm_description_legacy_20261129`（41 个文件，与 11-27 版结构一致）。
