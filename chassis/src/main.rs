@@ -12,6 +12,7 @@ mod pca9685;
 #[cfg(feature = "arm")]
 #[path = "../../arm/src/protocol.rs"]
 mod protocol;
+mod ota;
 mod setup;
 mod wifi;
 
@@ -108,6 +109,7 @@ async fn wifi_task(
         Ok(_wifi) => {
             WIFI_READY.store(true, Ordering::Release);
             log::info!("shared Wi-Fi connection is ready");
+            ota::start();
             // Keep the Wi-Fi service alive independently of device tasks.
             loop {
                 Timer::after(Duration::from_secs(3600)).await;

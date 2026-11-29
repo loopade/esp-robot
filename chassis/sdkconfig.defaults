@@ -6,3 +6,10 @@ CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
 
 # Bluetooth is intentionally disabled; control is provided over Wi-Fi/UDP.
 CONFIG_BT_ENABLED=n
+
+# 双 OTA 槽 + 回滚保护：固件在 Wi-Fi 与 UDP 就绪后才 mark_app_valid，
+# 新版本若起不来或连不上网，重启会自动退回上一个可用槽。
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="A:/Develop/esp-robot/chassis/partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

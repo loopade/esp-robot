@@ -15,6 +15,12 @@ const CONTROL_DESTINATION: &str = "239.255.42.99:4210";
 const TELEMETRY_BIND: &str = "0.0.0.0:4211";
 const WEB_BIND: &str = "127.0.0.1:8080";
 const DISCOVERY_BIND: &str = "0.0.0.0:4209";
+/// 固件下载单独开一个对外端口：控制面继续只监听 127.0.0.1，局域网只能拿到镜像。
+const FIRMWARE_BIND: &str = "0.0.0.0:8081";
+/// 构建产物固定落在 A:/ct（三个 crate 的 target-dir 都是它），这里只读不写。
+const FIRMWARE_IMAGE: &str = "A:/ct/tracked-chassis.bin";
+const FIRMWARE_ELF: &str = "A:/ct/xtensa-esp32-espidf/release/tracked-chassis";
+const OTA_COMMAND_PORT: u16 = 4220;
 const PERIOD: Duration = Duration::from_millis(20);
 const DEADMAN: Duration = Duration::from_millis(350);
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -167,6 +173,70 @@ fn telemetry_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
     }
 }
 
+/// 镜像比 ELF 旧说明改完代码没重新 save-image，此时发出去的是上一个版本的固件。
+fn image_is_stale() -> bool {
+    let bin = std::fs::metadata(FIRMWARE_IMAGE).and_then(|meta| meta.modified()).ok();
+    let elf = std::fs::metadata(FIRMWARE_ELF).and_then(|meta| meta.modified()).ok();
+    matches!((bin, elf), (Some(bin), Some(elf)) if elf > bin)
+}
+
+/// 只对外提供固件镜像的下载端口。设备 OTA 时从这台机器拉 `tracked-chassis.bin`。
+fn firmware_loop() -> io::Result<()> {
+    let server = Server::http(FIRMWARE_BIND).map_err(|error| io::Error::other(error.to_string()))?;
+    println!("Firmware for OTA: http://0.0.0.0:8081/firmware/latest.bin  <- {FIRMWARE_IMAGE}");
+    for request in server.incoming_requests() {
+        let path = request.url().split('?').next().unwrap_or("");
+        if request.method() == &Method::Get && path == "/firmware/latest.bin" {
+            if image_is_stale() {
+                eprintln!(
+                    "Refusing stale firmware image: {FIRMWARE_ELF} is newer than {FIRMWARE_IMAGE}; run espflash save-image"
+                );
+                let _ = request.respond(
+                    Response::from_string("firmware image is older than the build; run espflash save-image")
+                        .with_status_code(StatusCode(503)),
+                );
+                continue;
+            }
+            match std::fs::read(FIRMWARE_IMAGE) {
+                Ok(bytes) => {
+                    let size = bytes.len();
+                    let header =
+                        Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..])
+                            .unwrap();
+                    let _ = request.respond(Response::from_data(bytes).with_header(header));
+                    println!("Served firmware image ({size} bytes)");
+                }
+                Err(error) => {
+                    eprintln!("Firmware image unavailable ({FIRMWARE_IMAGE}): {error}");
+                    let _ = request.respond(
+                        Response::from_string("firmware image not built")
+                            .with_status_code(StatusCode(404)),
+                    );
+                }
+            }
+        } else {
+            let _ = request.respond(Response::empty(StatusCode(404)));
+        }
+    }
+    Ok(())
+}
+
+/// 取本机在通往设备那条路由上的地址。UDP connect 不发包，只让内核选出口网卡。
+fn local_ip_towards(host: &str) -> io::Result<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.connect(format!("{host}:{OTA_COMMAND_PORT}"))?;
+    Ok(socket.local_addr()?.ip().to_string())
+}
+
+/// 让设备去 `http://<本机>:8081/firmware/latest.bin` 取镜像。返回实际下发的 URL。
+fn request_ota(host: &str) -> io::Result<String> {
+    let url = format!("http://{}:{}/firmware/latest.bin", local_ip_towards(host)?, 8081);
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    let payload = json!({"type": "ota", "url": url}).to_string();
+    socket.send_to(payload.as_bytes(), format!("{host}:{OTA_COMMAND_PORT}"))?;
+    Ok(url)
+}
+
 fn discovery_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
     let socket = UdpSocket::bind(DISCOVERY_BIND)?;
     socket.set_broadcast(true)?;
@@ -232,6 +302,11 @@ fn web() -> io::Result<()> {
             }
         });
     }
+    thread::spawn(move || {
+        if let Err(error) = firmware_loop() {
+            eprintln!("Firmware HTTP error: {error}")
+        }
+    });
 
     let server = Server::http(WEB_BIND).map_err(|error| io::Error::other(error.to_string()))?;
     println!("Tracked chassis control: http://{WEB_BIND}");
@@ -465,6 +540,42 @@ fn web() -> io::Result<()> {
                 match send_arm_command(&host, payload) {
                     Ok(()) => {
                         let _ = request.respond(json_response(json!({"ok":true,"sent":true})));
+                    }
+                    Err(error) => {
+                        let _ = request.respond(
+                            json_response(json!({"ok":false,"error":error.to_string()}))
+                                .with_status_code(StatusCode(502)),
+                        );
+                    }
+                }
+            }
+            (&Method::Post, "/api/ota") => {
+                let mut body = String::new();
+                let host = request
+                    .as_reader()
+                    .take(1024)
+                    .read_to_string(&mut body)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<Value>(&body).ok())
+                    .and_then(|value| {
+                        value
+                            .get("host")
+                            .and_then(Value::as_str)
+                            .map(|host| host.to_owned())
+                    });
+
+                let Some(host) = host.filter(|host| !host.is_empty()) else {
+                    let _ = request.respond(
+                        json_response(json!({"ok":false,"error":"host required"}))
+                            .with_status_code(StatusCode(400)),
+                    );
+                    continue;
+                };
+
+                match request_ota(&host) {
+                    Ok(url) => {
+                        println!("OTA requested for {host}: {url}");
+                        let _ = request.respond(json_response(json!({"ok":true,"url":url})));
                     }
                     Err(error) => {
                         let _ = request.respond(

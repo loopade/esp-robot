@@ -53,6 +53,11 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
   <button id="saveStartup">保存为上电姿态</button><span id="startupStatus">未标定</span>
   <p class="status">上电后舵机静默，先点“发送目标”会先使能再发令；使能前请把臂摆到上电姿态附近。停止＝取消在途轨迹并原地保持力矩。</p>
 </section>
+<section class="card">
+  <h2>固件升级</h2>
+  <p class="status">设备通过 Wi-Fi 从本机 8081 端口拉取镜像，写入另一个 OTA 槽后自动重启。写坏或新版本起不来会自动退回旧固件。升级前请松开所有控制，升级中底盘与机械臂都会重启，约 20 秒不可控。</p>
+  <button id="ota">升级固件</button><span id="otaStatus">未开始</span>
+</section>
 <script>
 const $=x=>document.getElementById(x);
 const post=(u,d={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.ok).catch(()=>false);
@@ -254,7 +259,25 @@ async function refresh(){
     $('dc').textContent=(s.devices||[]).length;
     $('dev').innerHTML=a.length?a.map(d=>`<option value="${d.peer}">${d.name||'机械臂'} · ${d.peer}</option>`):'<option value="">未发现机械臂</option>';
     if(a[0]&&!$('host').value)pick(a[0].peer)
+
+    if(otaWatch){
+      const age=s.telemetry_age_ms;
+      if(age!=null&&age>4000)otaWatch.down=true;
+      if(otaWatch.down&&age!=null&&age<1000){$('otaStatus').textContent='升级完成，设备已重启上线';otaWatch=null}
+      else if(Date.now()-otaWatch.started>90000){$('otaStatus').textContent='超时未见设备重启，请查串口日志';otaWatch=null}
+    }
   }catch{}
 }
+let otaWatch=null;
+$('ota').onclick=async()=>{
+  const host=$('host').value.trim();
+  if(!host){$('otaStatus').textContent='请先选择或填写设备地址';return}
+  if(!confirm('升级 '+host+' 的固件？设备会重启，约 20 秒内不可控。'))return;
+  $('otaStatus').textContent='正在下发…';
+  const r=await fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})}).then(x=>x.json()).catch(()=>null);
+  if(!r||!r.ok){$('otaStatus').textContent='下发失败：'+((r&&r.error)||'网关无响应');return}
+  $('otaStatus').textContent='设备正在下载 '+r.url;
+  otaWatch={down:false,started:Date.now()};
+};
 setInterval(refresh,500);refresh();
 </script>

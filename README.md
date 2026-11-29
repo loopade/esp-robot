@@ -52,3 +52,30 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\xbox_control.ps1
 ```
 
 按键：左摇杆上下/左右控制底盘前进和转向；方向键左右控制机械臂底座，方向键上下控制肩关节；右摇杆控制肘关节和腕俯仰；LB/RB 控制腕旋转，LT/RT 控制夹爪。X 切换精细模式，Y 重置速度。松开左摇杆即停车，Ctrl+C 退出时会发送停车指令。
+
+## 固件升级（Wi-Fi OTA）
+
+设备和电脑在同一局域网时不必插 USB。构建产物统一落在 `A:/ct`（三个 crate 的 `target-dir` 都写死在这里）：
+
+```powershell
+cd chassis
+cargo +esp build --release
+espflash save-image --chip esp32 --flash-size 4mb `
+  A:/ct/xtensa-esp32-espidf/release/tracked-chassis A:/ct/tracked-chassis.bin
+```
+
+然后在控制台网页的「固件升级」卡片点「升级固件」（等价于 `POST /api/ota {"host":"192.168.0.175"}`）。设备会从 `http://<电脑局域网地址>:8081/firmware/latest.bin` 拉镜像，写进**另一个** OTA 槽再重启，约 15 秒完成。
+
+- 8081 是唯一对局域网开放的端口，只发固件；控制面仍然只听 `127.0.0.1:8080`。
+- 分区表是双槽（`chassis/partitions.csv`，各 `0x1F0000`）。固件在 Wi-Fi 与 UDP 就绪后才 `mark_app_valid`，新版本起不来或连不上网会自动退回旧槽。
+- **改分区表只能靠串口**，OTA 改不了它。串口救砖：
+
+```powershell
+espflash flash --chip esp32 --port COM3 `
+  --bootloader A:/ct/xtensa-esp32-espidf/release/bootloader.bin `
+  --partition-table A:/Develop/esp-robot/chassis/partitions.csv `
+  --erase-parts otadata --target-app-partition ota_0 `
+  A:/ct/xtensa-esp32-espidf/release/tracked-chassis
+```
+
+如果设备升级时卡在下载阶段，先查 Windows 防火墙是否放行了 `robot-control-center.exe` 在私有网络上的入站 8081。
