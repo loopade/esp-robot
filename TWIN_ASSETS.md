@@ -1,6 +1,6 @@
 # 整机孪生资产清单（任务 E）
 
-> **2026-11-29 晚：任务 E 收口。** 权威源是 Fusion 文档 `机械臂`；导出器是 Fusion 实际加载的那份（`%APPDATA%\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，四个 bug 已修，见第 10、11 节）；包安装到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，旧包备份 `arm_description_legacy_20261127` / `_20261129`。
+> **2026-11-29 晚：任务 E 收口。** 权威源是 Fusion 文档 `机械臂`；导出器源码在 git 仓库 `A:\Develop\fusion360-urdf-ros2`（四个 bug 已修 + 材质着色，见第 10、11、12 节），部署副本由 `InstallURDFExporter.ps1` 覆盖到 `%APPDATA%\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`；包安装到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，旧包备份 `arm_description_legacy_20261127` / `_20261129`。
 > ROS 2 `lyrical` 下 `colcon build`、xacro 展开、结构/mesh 校验、`robot_state_publisher`、`display.launch.py` 五项全 PASS；几何与 Fusion 21 个 occurrence 逐件比对 0.0 mm / 0.0°；七个关节转向经项目主人实物通电确认与 URDF 一致。
 
 本清单记录资产位置、结构、缺件和验证状态。凡未实测的结论均标为待确认。
@@ -97,8 +97,9 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 ## 8. 正确导出路径（覆盖以上旧结论）
 
 - 唯一权威源：Fusion 360 中打开的最新装配。当前活动文档标题为 `机械臂`，仅是机械臂；整机需先完成底盘并处理根节点，再导出。
-- 唯一导出器：**Fusion 实际加载的那份**，`C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`。它自身的 `utils.export_stl()` 负责按 occurrence 导出网格，`Write` 模块负责 URDF/Xacro/launch。**禁止手工逐个导出 STL 再自行拼装 URDF**。
-- `A:\Develop\fusion360-urdf-ros2` 是同一项目的另一条分支快照（314 行版 `core/Joint.py`），与上面实际运行的那份（353 行）已经分叉，**它不是当前包的来源**，不要再从那目录导出。2026-11-29 的三个几何修复只落在 AppData 那份里（原件备份 `Joint.py.bak_20261129`、`Write.py.bak2_20261129`）。
+- 唯一导出器源码：**`A:\Develop\fusion360-urdf-ros2`（git 仓库）**。Fusion 实际加载的 `C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2` 是它的**部署副本**，由仓库自带 `InstallURDFExporter.ps1` 整目录覆盖生成，两边内容逐字节一致（2026-11-29 起）。`utils.export_stl()` 负责按 occurrence 导出网格，`Write` 模块负责 URDF/Xacro/launch。**禁止手工逐个导出 STL 再自行拼装 URDF**。
+- **改导出器只改仓库，绝不直接改 `%APPDATA%` 那份**：`cd A:\Develop\fusion360-urdf-ros2 && powershell -ExecutionPolicy Bypass -File .\InstallURDFExporter.ps1`。直接改 AppData 会造成两边分叉、git 里查不到历史、下次部署被覆盖（2026-11-29 就这么踩过，已回灌修复，提交 `c2adc0f`）。Fusion 会缓存已导入模块，改完要重启 Fusion 才生效。
+- 仓库比原先的记录多了两处功能：`FUSION_URDF_ROOT_COMPONENT`（根组件名可配）和 Motion Link 自动补 `<mimic>`；AppData 那份曾经缺这两个，现已随部署补齐。
 - 通过本机 `http://127.0.0.1:27182/mcp` 连接 Fusion 后，调用该导出器的 `Joint.make_joints_dict()`、`Link.make_inertial_dict()`、`Write.write_*()` 和 `utils.export_stl()`，避开原脚本的弹窗和文件夹选择框； Gazebo 版本按 Fusion 装配实际选择，不得凭旧包猜测。
 - 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
 - 整机装配已导出并在 ROS 2 载入成功（2026-11-29），第 8 节对新导出的要求已满足。
@@ -120,7 +121,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 曾尝试的 `FUSION_URDF_LINK_ALIASES` 别名机制已撤销，最终以 Fusion 里的组件名为准。导出器只保留 `FUSION_URDF_ROOT_COMPONENT`（默认 `base_link`），本次也未设置。
 
 **导出器改动**
-- 保留 `FUSION_URDF_ROOT_COMPONENT` 环境变量（默认 `base_link`），改动在 `A:\Develop\fusion360-urdf-ros2`。
+- 保留 `FUSION_URDF_ROOT_COMPONENT` 环境变量（默认 `base_link`），源代码在 git 仓库 `A:\Develop\fusion360-urdf-ros2`（部署后 AppData 副本同步具备）。
 - 齿轮 `mimic multiplier` 仍是 `+1.0`，符号待运动验证；不要仅凭 CAD 判断。
 
 **产物**
@@ -187,7 +188,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 用户重新建模后重新导出。这次没有靠眼睛看 RViz，而是把 Fusion 里 21 个 occurrence 的完整变换矩阵 dump 出来，对 URDF 做正向运动学逐件比对（位置 + 姿态），并逐关节实测转向。
 
-**修掉的四个导出器 bug**（`core/Joint.py` 三个、`core/Write.py` 一个，已写回 `C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，原件备份为 `Joint.py.bak_20261129`）
+**修掉的四个导出器 bug**（`core/Joint.py` 三个、`core/Write.py` 一个；**源代码在 git 仓库 `A:\Develop\fusion360-urdf-ros2`，提交 `c2adc0f`**，部署副本由 `InstallURDFExporter.ps1` 覆盖到 `%APPDATA%\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`）
 
 1. **link 原点取了 joint origin**。`joint_origin` 用的是 `geometryOrOriginTwo.origin`（约束点，可能落在构件任意位置），而 STL 是按 occurrence 本地坐标导出的，两者不是同一坐标系。每段 link 相对自己的 mesh 错位几毫米到几十毫米，沿链累积后整条臂散架。改成用 `occurrenceOne.transform.translation`（子件 occurrence 原点）。
 2. **万向锁导致 rpy 出错**。`relative_rpy` 的退化分支判据是 `cos(pitch) > 1e-8`，而 `joint_4` 的真实相对旋转是精确的 `Ry(−90°)`，算出的 `cos(pitch)=1.8e-7` 刚好越过阈值，于是用 `atan2(1e-15 噪声, 1e-16 噪声)` 解出 `(−88.7°, −90°, −88.2°)`，拼回去偏 **177°**。夹爪一直歪着就是这个原因，跟 J1 没关系。改成同时给「常规分解」和「roll=0 退化分解」两个候选，取重建误差更小的。
@@ -261,7 +262,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 几何零回归：与上一版逐条比对 83 个 `<origin>`，最大偏差 **2.0e-14 m**（浮点噪声）；24 个 STL 逐字节一致。
 - RViz：整机可辨——白壳、深红舵机、橙色夹爪；电池用蓝色但位于壳内，外部不可见，与 Fusion 一致。
 
-**同一轮顺带改的 RViz 配置**（`package/config/display.rviz`，同时改到 AppData 模板，下次导出不会退化）
+**同一轮顺带改的 RViz 配置**（`package/config/display.rviz`，改在 git 仓库模板里，已随部署同步到 AppData，下次导出不会退化）
 
 - TF 的 `Show Arrows` / `Show Axes` 由 `true` 改为 `false`。原先 21 个 link 每个画三条坐标轴箭头，把模型淹了。
 - 默认视角 `Distance` 0.84 → 1.15，`Focal Point.z` 0 → 0.28，`Pitch` 0.61 → 0.35，保证底盘到夹爪一次框全（原视角把大臂截在画面外）。
