@@ -1,0 +1,3 @@
+# 在 WSL/Linux 里执行的脚本必须保持 LF，
+# 否则 Windows 上 core.autocrlf=true 会把 \r 带进去，bash 直接报错。
+*.sh text eol=lf

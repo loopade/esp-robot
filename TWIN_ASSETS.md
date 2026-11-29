@@ -134,10 +134,43 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 复跑：`python tools/urdf_static_check.py [包目录]`，默认包目录为 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`。
 - 此校验**不替代** `colcon build` 与 RViz 加载。
 
-**ROS 2 验收脚本（2026-11-29，已提交，待在 WSL 执行）**
-- `tools/verify_twin_wsl.sh`：在 WSL 里一次跑完 `colcon build`、xacro 展开、URDF 结构/mesh 检查、`robot_state_publisher` 加载、RViz headless 启动，并打印 mimic 参数供实物符号核对。
-- 运行：`bash /mnt/a/Develop/esp-robot/tools/verify_twin_wsl.sh`；工作区不在默认位置时设 `TWIN_WS=/你的/ros2_ws`。
-- 报告与展开后的 URDF 写到 `/tmp/twin_verify_<时间戳>.{log,urdf}`。
+**ROS 2 验收（2026-11-29，已在 WSL 执行通过）**
+- 环境：WSL `Ubuntu-26.04`，ROS 2 `lyrical`（`/opt/ros/lyrical`），`colcon`/`xacro`/`ros2`/`rviz2` 齐全；WSLg 提供 `DISPLAY=:0`，Mesa llvmpipe 软件渲染 OpenGL 4.5。
+- 工作区准备：`~/ros2_ws/src/arm_description` 软链到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，不在 WSL 里存第二份副本。
+- 运行：`bash /mnt/a/Develop/esp-robot/tools/verify_twin_wsl.sh`，工作区不在默认位置时设 `TWIN_WS`。报告写到 `/tmp/twin_verify_<时间戳>.{log,urdf,launch.log}`。
+- 结果（`twin_verify_20261129_171042`）：
 
-**未完成**
-- 上述 WSL 脚本尚未执行；未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的完整离线视图验收仍未完成。
+| 检查项 | 结果 |
+|---|---|
+| `colcon build` | PASS（1.1 s，仅 setuptools 对 `tests_require` 的告警） |
+| xacro 展开 | PASS |
+| URDF 结构与 mesh | PASS：link=21、joint=20、root=`base_link`、STL 全在 |
+| `robot_state_publisher` | PASS |
+| `display.launch.py` 载入 | PASS：12 s 无崩溃，OpenGL 4.5，窗口由 WSLg 显示 |
+
+- 脚本修正：本脚本开了 `nounset`，而 ROS 的 `setup.bash` 会引用未定义变量，改用 `source_setup` 在 source 前后临时关 `-u`。RViz 检查原来用 `QT_QPA_PLATFORM=offscreen`，实测拿不到 `parentWindowHandle`、必然 100 次重试后崩溃，改成跑包内 `display.launch.py`（它自带 `xcb` + llvmpipe）。
+- 同轮加入尺寸表：按 STL 包围盒 × scale 输出每个 link 的最大边与质量，用来发现单位/比例错配。`base_link` 159×238×76 mm、`鹅型壳_1` 214×349×122 mm、`J3臂_1` 32×116×36 mm，量级正常，确认 STL 是毫米、`scale=0.001` 正确。
+
+**关节表（2026-11-29，从展开后的 URDF 读出）**
+
+| 关节 | 类型 | 轴 | 限位 | 备注 |
+|---|---|---|---|---|
+| `joint_1` | continuous | +Z | 无 | 主动齿轮，无限位 |
+| `joint_1_slave` | continuous | +Z | 无 | mimic `joint_1` × `+1.0` |
+| `joint_2` | revolute | −X | −135° … 0° | |
+| `joint_3` | revolute | −X | −90° … +90° | |
+| `joint_4` | continuous | +Y | 无 | 夹爪整体旋转 |
+| `joint_5` | revolute | +X | 0° … +105° | 夹爪开合 |
+| `joint_5_slave` | revolute | +X | −105° … 0° | mimic `joint_5` × `+1.0` |
+
+**本轮发现的问题（脚本修不了，需回到 Fusion 装配或导出器处理）**
+1. `joint_1`、`joint_1_slave`、`joint_4` 是 `continuous`。实物是 ±90° 舵机，`joint_trajectory_controller` 不接无限位关节，continuous 语义也与舵机不符。理想状态：在 Fusion 里按舵机行程建成 revolute 并写上下限，不带“无限旋转”进来。
+2. 限位与固件不统一：URDF 是 −135…0° / ±90° / 0…105°，固件和网页统一按 ±90° 裁剪。两边必须先对齐，否则 ROS 发令会被固件静默裁掉。
+3. `joint_5_slave` 自身限位是 −105…0°，而 `mimic multiplier=+1.0` 会让它跟随主齿轮走 0…105°，**落在自己声明的限位之外**，数值上自相矛盾。啮合齿轮应反向，倍率大概率该是 `−1.0`；`joint_1_slave` 轴向量与主轴同向、倍率也是 `+1.0`，同样可疑。仍需架空运动验证，不能只看 CAD。
+4. KDL/RViz 提示根 link `base_link` 带惯量（KDL 不支持），`夹爪主动齿轮_1`、`夹爪从动齿轮_1` 的惯量被判定不合理。前者源于把底盘当普通刚体导出，接入 `robot_state_publisher`/控制器前应在 Fusion 侧处理，最终给根 link 单独的 dummy link。
+5. 质量来自 CAD 默认密度：`手机_1` 1.206 kg、`电池_1` 1.907 kg 明显偏离实物，整机 12.841 kg 不能直接当动力学输入，接 Gazebo 前按实测重量改。
+
+**剩余（需实物或主观判断）**
+- 零位姿态、各轴正方向、夹爪联动符号：架空后逐轴给 +5°，看实际转向是否与 RViz 一致。
+- 一个已知长度：用卡尺量 `J3臂_1` 或底盘宽，与 116 mm / 159 mm 对照。
+- 录制帧进 RViz 与实物比对，依赖任务 B 的成对帧。

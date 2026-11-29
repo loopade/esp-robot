@@ -22,3 +22,6 @@ pc/arm_stack/ros2_ws/src/arm_description/
 *.log
 **/__pycache__/
 *.pyc
+
+# 本机工作区数据（记忆、一次性脚本与运行报告），不入库
+.workbuddy/
