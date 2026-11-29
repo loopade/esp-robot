@@ -57,6 +57,11 @@ pub struct TelemetryState {
     pub startup_deg: [f32; JOINT_COUNT],
     pub min_angle_deg: [f32; JOINT_COUNT],
     pub max_angle_deg: [f32; JOINT_COUNT],
+    pub output_enabled: bool,
+    pub holding: bool,
+    pub plan_steps_left: u32,
+    pub rejected_goals: u32,
+    pub max_cycle_ms: u32,
 }
 
 pub struct SharedArmState {
@@ -71,6 +76,12 @@ pub struct SharedArmState {
     startup_deg: [f32; JOINT_COUNT],
     min_angle_deg: [f32; JOINT_COUNT],
     max_angle_deg: [f32; JOINT_COUNT],
+    /// 上电后默认关闭：未收到显式使能前不向舵机写任何角度。
+    output_enabled: bool,
+    /// 最近一次动作是否已被 stop 或目标超时原地冻结。
+    holding: bool,
+    rejected_goals: u32,
+    max_cycle_ms: u32,
 }
 
 impl SharedArmState {
@@ -87,6 +98,56 @@ impl SharedArmState {
             startup_deg: startup_pose,
             min_angle_deg: config.min_angle_deg,
             max_angle_deg: config.max_angle_deg,
+            output_enabled: false,
+            holding: false,
+            rejected_goals: 0,
+            max_cycle_ms: 0,
+        }
+    }
+
+    /// 显式使能输出。返回是否由关闭变为使能。
+    ///
+    /// 使能本身不产生运动：`current_deg` 此时等于上电姿态，固件只是把
+    /// 这个姿态写进舵机。所以操作员必须先手动把臂摆到该姿态附近。
+    pub fn enable_output(&mut self) -> bool {
+        if self.output_enabled {
+            return false;
+        }
+        self.output_enabled = true;
+        self.holding = false;
+        true
+    }
+
+    /// 取消在途轨迹并原地冻结，同时保持力矩。
+    ///
+    /// 这是失联、急停和「停止」共用的语义：目标收敛到当前位置，之后
+    /// 固件继续输出同一角度，机械臂停住而不是掉下来。
+    pub fn hold(&mut self) -> bool {
+        let cancelled = self.motion_plan.is_some();
+        self.motion_plan = None;
+        self.target_deg = self.current_deg;
+        if cancelled {
+            self.holding = true;
+        }
+        cancelled
+    }
+
+    /// 取消在途轨迹并撤掉舵机脉冲（松轴）。返回是否撤销了在途动作。
+    pub fn release_output(&mut self) -> bool {
+        let cancelled = self.hold();
+        self.output_enabled = false;
+        self.holding = false;
+        cancelled
+    }
+
+    pub fn output_enabled(&self) -> bool {
+        self.output_enabled
+    }
+
+    /// 记录一次控制循环耗时，保留最大值供验收读取。
+    pub fn note_cycle(&mut self, elapsed_ms: u32) {
+        if elapsed_ms > self.max_cycle_ms {
+            self.max_cycle_ms = elapsed_ms;
         }
     }
 
@@ -112,12 +173,18 @@ impl SharedArmState {
 
     pub fn clamp_to_joint_limits(&self, pose: [f32; JOINT_COUNT]) -> [f32; JOINT_COUNT] { self.clamp_pose(pose) }
 
+    /// 接受一个目标。未使能时拒绝并计数，返回是否被接受。
     pub fn apply_goal(
         &mut self,
         positions_deg: [f32; JOINT_COUNT],
         speed_scale: Option<f32>,
         seq: Option<u64>,
-    ) {
+    ) -> bool {
+        if !self.output_enabled {
+            self.rejected_goals = self.rejected_goals.saturating_add(1);
+            return false;
+        }
+
         let previous_speed_scale = self.speed_scale;
         if let Some(value) = speed_scale {
             self.speed_scale = clamp(value, MIN_SPEED_SCALE, MAX_SPEED_SCALE);
@@ -138,11 +205,12 @@ impl SharedArmState {
             if self.speed_scale != previous_speed_scale && self.motion_plan.is_some() {
                 self.motion_plan = Some(MotionPlan::new(self.current_deg, target, self.speed_scale));
             }
-            return;
+            return true;
         }
 
         self.target_deg = target;
         self.command_seq = seq.unwrap_or_else(|| self.command_seq.wrapping_add(1));
+        self.holding = false;
 
         let plan = MotionPlan::new(self.current_deg, self.target_deg, self.speed_scale);
         if plan.steps_total == 0 {
@@ -151,6 +219,7 @@ impl SharedArmState {
         } else {
             self.motion_plan = Some(plan);
         }
+        true
     }
 
     pub fn set_speed_scale(&mut self, value: f32) {
@@ -197,6 +266,14 @@ impl SharedArmState {
             startup_deg: self.startup_deg,
             min_angle_deg: self.min_angle_deg,
             max_angle_deg: self.max_angle_deg,
+            output_enabled: self.output_enabled,
+            holding: self.holding,
+            plan_steps_left: self
+                .motion_plan
+                .map(|plan| plan.steps_total.saturating_sub(plan.step_index))
+                .unwrap_or(0),
+            rejected_goals: self.rejected_goals,
+            max_cycle_ms: self.max_cycle_ms,
         }
     }
 }

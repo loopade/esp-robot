@@ -13,6 +13,7 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
 .joint-limit{display:grid;grid-template-columns:90px 1fr 1fr;gap:8px;align-items:center;margin:8px 4px}.joint-limit input{width:100%;box-sizing:border-box}
 .arm-options{display:flex;align-items:center;gap:16px;margin:12px 4px}
 #realtime{accent-color:#43c59e}
+.status{color:#9aaab5;margin-left:8px}
 </style>
 <h1>ESP Robot 控制中心</h1>
 <p>底盘与机械臂 · 局域网自动发现　<span id="status">等待设备</span></p>
@@ -24,11 +25,13 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
     <button id="stop">■ 急停</button><button data-a="right">▶ 右转</button>
     <button data-a="reverse">▼ 后退</button>
   </div>
+  <p class="status" id="estopStatus">按住方向按钮才动，松开、切窗口、页面隐藏都会停车；急停同时停底盘和机械臂。</p>
 </section>
 <section class="card">
   <h2>实时状态</h2>
-  控制源 <b id="source">--</b>　底盘 <b id="peer">--</b>
-  左 PWM <b id="pl">0</b>　右 PWM <b id="pr">0</b>　发现设备 <b id="dc">0</b>
+  控制源 <b id="source">--</b>　底盘状态 <b id="cstate">--</b>　底盘 <b id="peer">--</b>
+  左 PWM <b id="pl">0</b>　右 PWM <b id="pr">0</b>　发现设备 <b id="dc">0</b><br>
+  底盘调度峰值 <b id="cmax">--</b>　机械臂调度峰值 <b id="amax">--</b>　机械臂 <b id="armState">未使能</b>
 </section>
 <section class="card">
   <h2>机械臂控制</h2>
@@ -46,17 +49,56 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
     <label><input id="realtime" type="checkbox" checked> 实时模式（拖动关节滑块时自动发送）</label>
   </div>
   <button id="send">发送目标</button><button id="home">回零</button>
+  <button id="armStop">机械臂停止</button><button id="armRelease">松轴</button>
   <button id="saveStartup">保存为上电姿态</button><span id="startupStatus">未标定</span>
+  <p class="status">上电后舵机静默，先点“发送目标”会先使能再发令；使能前请把臂摆到上电姿态附近。停止＝取消在途轨迹并原地保持力矩。</p>
 </section>
 <script>
 const $=x=>document.getElementById(x);
-const post=(u,d={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).catch(()=>{});
+const post=(u,d={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>r.ok).catch(()=>false);
+
+/* ---------- 底盘：按住才动，任何中断都停车 ---------- */
 const vec={forward:[1,1],reverse:[-1,-1],left:[-1,1],right:[1,-1]};
-let act,t;
-function end(){clearInterval(t);act=null;post('/api/stop')}
-function start(k){end();act=k;let f=()=>{let s=+$('speed').value;post('/api/control',{left:vec[k][0]*s,right:vec[k][1]*s,armed:true})};f();t=setInterval(f,100)}
-document.querySelectorAll('[data-a]').forEach(b=>{b.onpointerdown=()=>start(b.dataset.a);b.onpointerup=end});
-$('stop').onclick=end;
+let act=null,timer=null;
+function end(){
+  if(timer){clearInterval(timer);timer=null}
+  act=null;
+  post('/api/stop');
+}
+function start(k){
+  end();
+  act=k;
+  const push=()=>{const s=+$('speed').value;post('/api/control',{left:vec[k][0]*s,right:vec[k][1]*s,armed:true})};
+  push();
+  timer=setInterval(push,100);
+}
+document.querySelectorAll('[data-a]').forEach(b=>{
+  b.onpointerdown=e=>{try{b.setPointerCapture(e.pointerId)}catch(_){}start(b.dataset.a)};
+  b.onpointerup=end;
+  b.onpointercancel=end;
+  b.onlostpointercapture=()=>{if(act)end()};
+});
+// 指针移出窗口、切到别的应用、标签页隐藏、页面卸载，都必须停。
+addEventListener('blur',()=>{if(act)end()});
+addEventListener('pagehide',end);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)end()});
+
+/* ---------- 整机停止 ---------- */
+let estopAt=0;
+async function estopAll(){
+  end();
+  stopArmBurst();
+  const host=$('host').value.trim();
+  $('estopStatus').textContent='停止请求已发出，等待机械臂确认…';
+  const r=await fetch('/api/estop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host})}).then(x=>x.json()).catch(()=>null);
+  if(!r){$('estopStatus').textContent='请求失败：状态未知，请直接断开动力';return}
+  if(r.arm==='sent'){$('estopStatus').textContent='底盘已停；机械臂停止已发送，等待遥测确认';estopAt=Date.now()}
+  else if(r.arm==='no-host'){$('estopStatus').textContent='底盘已停；未选机械臂地址，臂未收到停止'}
+  else{$('estopStatus').textContent='底盘已停；机械臂停止发送失败'}
+}
+$('stop').onclick=estopAll;
+
+/* ---------- 关节与限位 ---------- */
 const jointMinimum=Array(5).fill(-90),jointMaximum=Array(5).fill(90);
 function paintJointRange(i){const x=document.querySelectorAll('.joint input[type=range]')[i],low=(jointMinimum[i]+90)/180*100,high=(jointMaximum[i]+90)/180*100;x.style.background=`linear-gradient(to right,#68747d 0%,#68747d ${low}%,#43c59e ${low}%,#43c59e ${high}%,#68747d ${high}%,#68747d 100%)`}
 for(let i=1;i<=5;i++){
@@ -71,31 +113,6 @@ for(let i=1;i<=5;i++){
 }
 function pick(h){$('host').value=h;$('dev').value=h}
 $('dev').onchange=e=>pick(e.target.value);
-function sendArm(){
-  const host=$('host').value.trim();
-  if(!host)return;
-  post('/api/arm',{host,position:[...document.querySelectorAll('.joint input')].map(x=>+x.value*Math.PI/180),speed_scale:+$('armSpeed').value/100})
-}
-async function saveStartupPose(){
-  const host=$('host').value.trim();
-  if(!host){$('startupStatus').textContent='请先选择机械臂';return}
-  const position=[...document.querySelectorAll('.joint input')].map(x=>+x.value*Math.PI/180);
-  lastStartupRequest={position:position.map(v=>v*180/Math.PI),at:Date.now()};
-  const response=await fetch('/api/arm/startup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host,position})}).catch(()=>null);
-  $('startupStatus').textContent=response&&response.ok?'保存请求已发送，等待设备确认':'发送失败';
-}
-$('saveStartup').onclick=saveStartupPose;
-async function saveJointLimits(){
-  const host=$('host').value.trim();
-  const rows=[...document.querySelectorAll('.joint-limit')];
-  const min_deg=rows.map(r=>Number(r.querySelector('.limit-min').value));
-  const max_deg=rows.map(r=>Number(r.querySelector('.limit-max').value));
-  if(!host||min_deg.some((v,i)=>!Number.isFinite(v)||!Number.isFinite(max_deg[i])||v>=max_deg[i])){$('limitsStatus').textContent='地址或限位值无效';return}
-  lastLimitsRequest={min_deg,max_deg};
-  const response=await fetch('/api/arm/limits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host,min_deg,max_deg})}).catch(()=>null);
-  $('limitsStatus').textContent=response&&response.ok?'等待 ESP32 确认限位':'保存失败';
-}
-$('saveLimits').onclick=saveJointLimits;
 let limitsEdited=false,lastLimitsRequest=null;
 document.querySelectorAll('.joint-limit input').forEach(x=>x.oninput=()=>{limitsEdited=true});
 function syncJointLimits(minimum,maximum){
@@ -107,8 +124,84 @@ function syncJointLimits(minimum,maximum){
     if(confirmed){limitsEdited=false;$('limitsStatus').textContent='ESP32 已确认限位';}
   }
 }
-let lastStartupRequest=null;
+async function saveJointLimits(){
+  const host=$('host').value.trim();
+  const rows=[...document.querySelectorAll('.joint-limit')];
+  const min_deg=rows.map(r=>Number(r.querySelector('.limit-min').value));
+  const max_deg=rows.map(r=>Number(r.querySelector('.limit-max').value));
+  if(!host||min_deg.some((v,i)=>!Number.isFinite(v)||!Number.isFinite(max_deg[i])||v>=max_deg[i])){$('limitsStatus').textContent='地址或限位值无效';return}
+  lastLimitsRequest={min_deg,max_deg};
+  const ok=await post('/api/arm/limits',{host,min_deg,max_deg});
+  $('limitsStatus').textContent=ok?'等待 ESP32 确认限位':'保存失败';
+}
+$('saveLimits').onclick=saveJointLimits;
+
+/* ---------- 机械臂：使能 + 目标续发 ---------- */
+let armEnabled=false,armTimer=null,armGoal=null,armDeadline=0;
+function jointAngles(){return [...document.querySelectorAll('.joint input')].map(x=>+x.value)}
+function stopArmBurst(){if(armTimer){clearTimeout(armTimer);armTimer=null}}
+function armReached(){
+  if(!lastTelemetry||!Array.isArray(lastTelemetry.current_deg)||!armGoal)return false;
+  return lastTelemetry.current_deg.every((v,i)=>Math.abs(Number(v)-armGoal[i])<0.5);
+}
+async function armLoop(host){
+  const ok=await post('/api/arm',{host,
+    position:armGoal.map(v=>v*Math.PI/180),
+    speed_scale:+$('armSpeed').value/100});
+  if(!ok){stopArmBurst();$('armState').textContent='发送失败：PC 未送达';return}
+  if(armReached()||Date.now()>armDeadline){stopArmBurst();return}
+  armTimer=setTimeout(()=>armLoop(host),100);
+}
+async function pushArm(){
+  const host=$('host').value.trim();
+  if(!host){$('armState').textContent='请先选择机械臂';return}
+  armGoal=jointAngles();
+  armDeadline=Date.now()+10000;
+  if(!armEnabled){
+    // 固件上电静默，必须先使能；目标在同一循环里重试，使能晚到也不会丢。
+    if(!await post('/api/arm/control',{host,action:'enable'})){$('armState').textContent='使能请求发送失败';return}
+  }
+  if(!armTimer)armLoop(host);
+}
+function scheduleArmSend(){
+  if(!$('realtime').checked)return;
+  clearTimeout(armSendTimer);
+  const delay=Math.max(0,100-(Date.now()-lastArmSend));
+  armSendTimer=setTimeout(()=>{lastArmSend=Date.now();lastArmEdit=Date.now();pushArm()},delay)
+}
 let armSendTimer,lastArmSend=0,lastArmEdit=0;
+$('send').onclick=()=>{lastArmEdit=Date.now();pushArm()};
+$('home').onclick=()=>{document.querySelectorAll('.joint input').forEach(x=>{x.value=0;x.nextElementSibling.textContent='0°'});lastArmEdit=Date.now();pushArm()};
+$('armStop').onclick=async()=>{
+  stopArmBurst();
+  const host=$('host').value.trim();
+  if(!host){$('armState').textContent='请先选择机械臂';return}
+  $('armState').textContent=(await post('/api/arm/control',{host,action:'stop'}))?'停止已发送，等待遥测确认':'停止发送失败';
+};
+$('armRelease').onclick=async()=>{
+  stopArmBurst();
+  const host=$('host').value.trim();
+  if(!host){$('armState').textContent='请先选择机械臂';return}
+  // 松轴＝撤掉脉冲，机械臂可能因重力下沉，只在落地或机械自锁时使用。
+  if(!confirm('松轴会撤掉舵机脉冲，机械臂可能因重力下沉。继续？'))return;
+  $('armState').textContent=(await post('/api/arm/control',{host,action:'release'}))?'松轴已发送':'松轴发送失败';
+};
+$('armSpeed').oninput=()=>{$('armSpeedText').textContent=$('armSpeed').value+'%';lastArmEdit=Date.now();scheduleArmSend()};
+
+/* ---------- 上电姿态 ---------- */
+let lastStartupRequest=null;
+async function saveStartupPose(){
+  const host=$('host').value.trim();
+  if(!host){$('startupStatus').textContent='请先选择机械臂';return}
+  const position=jointAngles().map(v=>v*Math.PI/180);
+  lastStartupRequest={position:position.map(v=>v*180/Math.PI),at:Date.now()};
+  const ok=await post('/api/arm/startup',{host,position});
+  $('startupStatus').textContent=ok?'保存请求已发送，等待设备确认':'发送失败';
+}
+$('saveStartup').onclick=saveStartupPose;
+
+/* ---------- 遥测 ---------- */
+let lastTelemetry=null;
 function syncArmFromTelemetry(angles){
   // Do not let a stale telemetry packet overwrite a value while the user is
   // dragging or immediately after a command was sent.
@@ -121,18 +214,13 @@ function syncArmFromTelemetry(angles){
     x.nextElementSibling.textContent=value.toFixed(1)+'°';
   });
 }
-function scheduleArmSend(){
-  if(!$('realtime').checked)return;
-  clearTimeout(armSendTimer);
-  const delay=Math.max(0,100-(Date.now()-lastArmSend));
-  armSendTimer=setTimeout(()=>{lastArmSend=Date.now();lastArmEdit=Date.now();sendArm()},delay)
-}
-$('send').onclick=()=>{lastArmEdit=Date.now();sendArm()};
-$('armSpeed').oninput=()=>{$('armSpeedText').textContent=$('armSpeed').value+'%';lastArmEdit=Date.now();scheduleArmSend()};
-$('home').onclick=()=>{lastArmEdit=Date.now();document.querySelectorAll('.joint input').forEach(x=>{x.value=0;x.nextElementSibling.textContent='0°'});sendArm()};
 async function refresh(){
   try{
-    let s=await fetch('/api/state').then(r=>r.json()),t=s.telemetry||{};
+    const s=await fetch('/api/state').then(r=>r.json());
+    const c=s.telemetry||{};   // 底盘遥测
+    const t=s.arm||{};         // 机械臂遥测，单独一格，不会再被底盘包覆盖
+    lastTelemetry=t;
+
     syncArmFromTelemetry(Array.isArray(t.target_deg)?t.target_deg:t.current_deg);
     syncJointLimits(t.min_angle_deg,t.max_angle_deg);
     if(lastStartupRequest&&Date.now()-lastStartupRequest.at<10000){
@@ -141,8 +229,27 @@ async function refresh(){
     }else{
       $('startupStatus').textContent=t.startup_calibrated?'已标定：'+(t.startup_deg||[]).map(v=>Number(v).toFixed(1)+'°').join(', '):'未标定';
     }
-    $('status').textContent=s.online?'设备在线':'等待设备';$('source').textContent=t.source||'--';
-    $('peer').textContent=s.peer||'--';$('pl').textContent=t.pwm_left||0;$('pr').textContent=t.pwm_right||0;
+
+    $('status').textContent=s.online?'设备在线':'等待设备';
+    $('source').textContent=c.source||'--';
+    $('cstate').textContent=c.state||'--';
+    $('peer').textContent=s.peer||'--';
+    $('pl').textContent=c.pwm_left||0;
+    $('pr').textContent=c.pwm_right||0;
+    $('cmax').textContent=c.max_cycle_ms!=null?c.max_cycle_ms+' ms':'--';
+    $('amax').textContent=t.max_cycle_ms!=null?t.max_cycle_ms+' ms':'--';
+
+    armEnabled=!!t.output_enabled;
+    if(t.output_enabled===undefined){$('armState').textContent='--'}
+    else if(!t.output_enabled){$('armState').textContent='未使能（上电静默）'}
+    else if(t.holding){$('armState').textContent='已使能 · 原地保持'}
+    else if(t.plan_steps_left>0){$('armState').textContent='已使能 · 运动中'}
+    else{$('armState').textContent='已使能 · 就位'}
+
+    if(estopAt&&Date.now()-estopAt<5000&&t.output_enabled&&(t.holding||t.plan_steps_left===0)){
+      $('estopStatus').textContent='机械臂已确认停止（原地保持）';estopAt=0;
+    }
+
     let a=(s.devices||[]).filter(d=>d.device==='arm'||d.control_port===8888||d.type==='hello');
     $('dc').textContent=(s.devices||[]).length;
     $('dev').innerHTML=a.length?a.map(d=>`<option value="${d.peer}">${d.name||'机械臂'} · ${d.peer}</option>`):'<option value="">未发现机械臂</option>';

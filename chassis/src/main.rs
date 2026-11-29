@@ -1,10 +1,16 @@
+// 机械臂相关模块直接引用独立固件 arm/src 下的同一份源码，避免两份副本分叉：
+// 改机械臂行为只改 arm/src，两个固件同时生效。
 #[cfg(feature = "arm")]
+#[path = "../../arm/src/arm.rs"]
 mod arm;
 #[cfg(feature = "arm")]
-mod arm_firmware;
+#[path = "../../arm/src/control.rs"]
+mod arm_control;
 #[cfg(feature = "arm")]
+#[path = "../../arm/src/pca9685.rs"]
 mod pca9685;
 #[cfg(feature = "arm")]
+#[path = "../../arm/src/protocol.rs"]
 mod protocol;
 mod setup;
 mod wifi;
@@ -32,9 +38,6 @@ const COMPUTER_FAILSAFE_MS: u64 = 300;
 const CONTROL_PERIOD_MS: u64 = 20;
 const MAX_DUTY_PER_MILLE: i32 = 850;
 const SLEW_PER_TICK: i32 = 45;
-const BOOT_CYCLE_TEST: bool = true;
-const BOOT_TEST_DUTY_PER_MILLE: i32 = 300;
-const BOOT_TEST_PHASE_MS: u64 = 5000;
 
 // Change either value to -1 if that track runs backward during a forward command.
 const LEFT_POLARITY: i32 = 1;
@@ -124,7 +127,7 @@ async fn arm_task(
     while !WIFI_READY.load(Ordering::Acquire) {
         Timer::after(Duration::from_millis(50)).await;
     }
-    if let Err(err) = arm_firmware::arm_run(nvs, i2c0, gpio21, gpio22).await {
+    if let Err(err) = arm_control::run(nvs, i2c0, gpio21, gpio22).await {
         log::error!("arm task failed: {err:?}");
     }
 }
@@ -208,14 +211,17 @@ async fn drive_task(
     let mut computer_left = 0i32;
     let mut computer_right = 0i32;
     let mut computer_armed = false;
-    let mut boot_test_active = BOOT_CYCLE_TEST;
-    let boot_test_started_at = Instant::now();
     let mut telemetry_at = Instant::now();
     let mut telemetry_sequence = 0u32;
     let mut actual_left = 0i32;
     let mut actual_right = 0i32;
+    let mut max_cycle_ms = 0u32;
+
+    // 上电不产生任何运动：EN 已拉低、占空比为 0，直到收到第一个有效底盘包。
+    log::info!("drive outputs are stopped until a valid chassis packet arrives");
 
     loop {
+        let cycle_started = Instant::now();
         if socket.is_none() && WIFI_READY.load(Ordering::Acquire) {
             match UdpSocket::bind(("0.0.0.0", COMPUTER_CONTROL_PORT)) {
                 Ok(s) => {
@@ -250,31 +256,32 @@ async fn drive_task(
                         computer_left = cmd.left as i32;
                         computer_right = cmd.right as i32;
                         computer_armed = cmd.armed;
-                        boot_test_active = false;
                     }
                 }
             }
         }
 
-        let computer_fresh = computer_armed
-            && Instant::now().duration_since(computer_last_valid)
-                <= Duration::from_millis(COMPUTER_FAILSAFE_MS);
-        // Run the startup forward test once, then remain stopped until a
-        // valid computer command is received.
-        if boot_test_active
-            && Instant::now().duration_since(boot_test_started_at)
-                >= Duration::from_millis(BOOT_TEST_PHASE_MS)
-        {
-            boot_test_active = false;
-        }
+        let cmd_age = Instant::now().duration_since(computer_last_valid);
+        let computer_fresh =
+            computer_armed && cmd_age <= Duration::from_millis(COMPUTER_FAILSAFE_MS);
+        // 状态只用来自证：idle 从未收到包 / disarmed 收到但未使能 /
+        // armed 正在执行 / failsafe 曾经使能但已超过 300 ms 没有新包。
+        let state = if computer_fresh {
+            "armed"
+        } else if computer_armed {
+            "failsafe"
+        } else if computer_sequence.is_some() {
+            "disarmed"
+        } else {
+            "idle"
+        };
+        let cmd_age_ms: i64 = if computer_sequence.is_some() {
+            cmd_age.as_millis() as i64
+        } else {
+            -1
+        };
 
-        let (target_left, target_right, source) = if boot_test_active {
-            (
-                limit * BOOT_TEST_DUTY_PER_MILLE / 1000,
-                limit * BOOT_TEST_DUTY_PER_MILLE / 1000,
-                "boot-test",
-            )
-        } else if computer_fresh {
+        let (target_left, target_right, source) = if computer_fresh {
             (
                 computer_left * limit / 1000 * LEFT_POLARITY,
                 computer_right * limit / 1000 * RIGHT_POLARITY,
@@ -287,8 +294,8 @@ async fn drive_task(
         if let Some(s) = &socket {
             if Instant::now() >= telemetry_at {
                 let payload = format!(
-                    "{{\"v\":1,\"seq\":{},\"source\":\"{}\",\"auto\":true,\"target_left\":{},\"target_right\":{},\"pwm_left\":{},\"pwm_right\":{}}}",
-                    telemetry_sequence, source, target_left, target_right, actual_left, actual_right
+                    "{{\"v\":1,\"seq\":{},\"source\":\"{}\",\"state\":\"{}\",\"cmd_age_ms\":{},\"max_cycle_ms\":{},\"auto\":true,\"target_left\":{},\"target_right\":{},\"pwm_left\":{},\"pwm_right\":{}}}",
+                    telemetry_sequence, source, state, cmd_age_ms, max_cycle_ms, target_left, target_right, actual_left, actual_right
                 );
                 let _ = s.send_to(payload.as_bytes(), (MULTICAST_GROUP, TELEMETRY_PORT));
                 telemetry_sequence = telemetry_sequence.wrapping_add(1);
@@ -310,6 +317,10 @@ async fn drive_task(
             actual_right = slew(actual_right, target_right);
             set_signed(&mut left_forward, &mut left_reverse, actual_left, hw_max);
             set_signed(&mut right_forward, &mut right_reverse, actual_right, hw_max);
+        }
+        let cycle_ms = cycle_started.elapsed().as_millis() as u32;
+        if cycle_ms > max_cycle_ms {
+            max_cycle_ms = cycle_ms;
         }
         Timer::after(Duration::from_millis(CONTROL_PERIOD_MS)).await;
     }

@@ -4,7 +4,7 @@
 
 ```text
 chassis/                 底盘与机械臂合并固件
-arm/                     机械臂 STL 模型及旧固件源码
+arm/                     机械臂源码（arm/control/pca9685/protocol 为两个固件共用的唯一一份）
 pc/
   control_center/         底盘和机械臂统一控制/Web 控制台（Rust）
   arm_stack/              机械臂 ROS 2、Podman 和 Xbox 控制

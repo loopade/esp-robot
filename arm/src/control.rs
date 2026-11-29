@@ -1,15 +1,21 @@
-use embassy_time::Timer;
+//! 机械臂控制循环：命令解析、轨迹推进、失联冻结、遥测。
+//!
+//! 这一份被两个固件共用：独立固件 `arm/src/main.rs` 与合并固件
+//! `chassis`（通过 `#[path]` 引入）。只改这里，不要再复制第二份。
+
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, Result};
+use embassy_time::Timer;
+use esp_idf_hal::i2c::{I2cConfig, I2cDriver};
+use esp_idf_hal::units::FromValueType as _;
+use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs};
+
 use crate::arm::{SharedArmState, ARM_CONFIG, JOINT_COUNT};
 use crate::pca9685;
 use crate::protocol::JointStatePacket;
-use anyhow::{Context, Result};
-use esp_idf_hal::i2c::{I2cConfig, I2cDriver};
-use esp_idf_hal::units::FromValueType as _;
-use esp_idf_svc::nvs::EspNvs;
 
 const UDP_BIND_ADDR: &str = "0.0.0.0:8888";
 const CONTROL_LOOP_PERIOD: Duration = Duration::from_millis(33);
@@ -18,14 +24,36 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
 const TELEMETRY_MULTICAST: &str = "239.255.42.99:4211";
 const PCA9685_ADDRESS: u8 = 0x40;
 
-pub async fn arm_run(
-    nvs_partition: esp_idf_svc::nvs::EspDefaultNvsPartition,
+/// 最后一个有效目标之后仍需推进轨迹的时限。
+///
+/// 位置目标本身就是心跳：网页在按住/发送期间每 100 ms 重发同一个目标。
+/// 超过这个时限没有新目标，固件就把目标收敛到当前位置并继续输出同一角度，
+/// 机械臂停在原地保持力矩，而不是把剩余轨迹盲走完。
+const GOAL_TIMEOUT: Duration = Duration::from_millis(400);
+
+#[derive(Default, Clone, Copy)]
+struct Events {
+    goal: bool,
+    enable: bool,
+    release: bool,
+    stop: bool,
+}
+
+impl Events {
+    fn merge(&mut self, other: Events) {
+        self.goal |= other.goal;
+        self.enable |= other.enable;
+        self.release |= other.release;
+        self.stop |= other.stop;
+    }
+}
+
+pub async fn run(
+    nvs_partition: EspDefaultNvsPartition,
     i2c0: esp_idf_hal::i2c::I2C0,
     gpio21: esp_idf_hal::gpio::Gpio21,
     gpio22: esp_idf_hal::gpio::Gpio22,
 ) -> Result<()> {
-    log::info!("starting esp32-arm firmware");
-
     let i2c_config = I2cConfig::new().baudrate(100.kHz().into());
     let i2c = I2cDriver::new(i2c0, gpio21, gpio22, &i2c_config)
         .context("failed to initialize I2C0 on GPIO21/GPIO22")?;
@@ -80,12 +108,13 @@ fn receive_pending_commands(
     socket: &UdpSocket,
     state: &mut SharedArmState,
     nvs: &mut EspNvs<esp_idf_svc::nvs::NvsDefault>,
-) {
+) -> Events {
     let mut buffer = [0_u8; 1024];
+    let mut events = Events::default();
 
     loop {
         match socket.recv_from(&mut buffer) {
-            Ok((size, peer)) => handle_command(&buffer[..size], peer, state, nvs),
+            Ok((size, peer)) => events.merge(handle_command(&buffer[..size], peer, state, nvs)),
             Err(error) if error.kind() == ErrorKind::WouldBlock => break,
             Err(error) => {
                 log::error!("udp receive failed: {error}");
@@ -93,6 +122,8 @@ fn receive_pending_commands(
             }
         }
     }
+
+    events
 }
 
 fn handle_command(
@@ -100,11 +131,35 @@ fn handle_command(
     peer: SocketAddr,
     state: &mut SharedArmState,
     nvs: &mut EspNvs<esp_idf_svc::nvs::NvsDefault>,
-) {
+) -> Events {
     let text = match core::str::from_utf8(packet) {
         Ok(value) => value,
-        Err(_) => return,
+        Err(_) => return Events::default(),
     };
+
+    if text.contains("\"type\":\"enable\"") {
+        // 就地使能，保证同一批里紧跟的目标包能被接受。
+        if state.enable_output() {
+            log::info!("servo output enabled; holding pose {:?}", state.current_deg);
+        }
+        return Events {
+            enable: true,
+            ..Events::default()
+        };
+    }
+    if text.contains("\"type\":\"release\"") {
+        return Events {
+            release: true,
+            ..Events::default()
+        };
+    }
+    if text.contains("\"type\":\"stop\"") {
+        return Events {
+            stop: true,
+            ..Events::default()
+        };
+    }
+
     if text.contains("\"type\":\"set_startup_pose\"") {
         if let Some(radians) = extract_positions(text) {
             let values = radians.map(f32::to_degrees);
@@ -114,26 +169,26 @@ fn handle_command(
             }
             if let Err(error) = nvs.set_blob("startup", &bytes) {
                 log::error!("failed to save startup pose: {error}");
-                return;
+                return Events::default();
             }
             state.set_startup_pose(values);
             log::info!("saved startup arm pose: {:?}", values);
         }
-        return;
+        return Events::default();
     }
     if text.contains("\"type\":\"set_joint_limits\"") {
         let Some(minimum) = extract_array(text, "min_deg") else {
-            return;
+            return Events::default();
         };
         let Some(maximum) = extract_array(text, "max_deg") else {
-            return;
+            return Events::default();
         };
         if minimum
             .iter()
             .zip(maximum.iter())
             .any(|(min, max)| min >= max)
         {
-            return;
+            return Events::default();
         }
         let mut bytes = [0_u8; JOINT_COUNT * 8];
         for i in 0..JOINT_COUNT {
@@ -143,30 +198,30 @@ fn handle_command(
         }
         if let Err(error) = nvs.set_blob("joint_limits", &bytes) {
             log::error!("failed to save joint limits: {error}");
-            return;
+            return Events::default();
         }
         if state.set_joint_limits(minimum, maximum) {
             log::info!("saved joint limits min={minimum:?} max={maximum:?}");
         }
-        return;
+        return Events::default();
     }
     if !text.contains("\"type\":\"joint_goal\"") {
-        return;
+        return Events::default();
     }
     let Some(start) = text.find("\"position\":[") else {
-        return;
+        return Events::default();
     };
     // `"position":[` is 12 bytes; keep the first value (including its sign).
     let rest = &text[start + 12..];
     let Some(end) = rest.find(']') else {
-        return;
+        return Events::default();
     };
     let values: Vec<f32> = rest[..end]
         .split(',')
         .filter_map(|v| v.trim().parse().ok())
         .collect();
     if values.len() != JOINT_COUNT {
-        return;
+        return Events::default();
     }
     let mut positions_deg = [0.0; JOINT_COUNT];
     for (index, value) in values.into_iter().enumerate() {
@@ -175,7 +230,15 @@ fn handle_command(
     let speed_scale = extract_number(text, "speed_scale");
 
     state.set_last_peer(peer);
-    state.apply_goal(positions_deg, speed_scale, None);
+    if state.apply_goal(positions_deg, speed_scale, None) {
+        Events {
+            goal: true,
+            ..Events::default()
+        }
+    } else {
+        log::warn!("joint_goal from {peer} rejected: servo output is not enabled");
+        Events::default()
+    }
 }
 
 fn extract_positions(text: &str) -> Option<[f32; JOINT_COUNT]> {
@@ -227,27 +290,76 @@ async fn control_loop(
     mut state: SharedArmState,
     mut nvs: EspNvs<esp_idf_svc::nvs::NvsDefault>,
 ) -> ! {
-    if let Err(error) = apply_joint_positions(&mut pwm, &state.current_deg) {
-        log::error!("failed to apply initial pose: {error:?}");
+    // 上电静默：PCA9685 初始化后所有通道已关闭，这里再确认一次。
+    // 在收到显式 enable 之前不向任何舵机写角度，避免把处于未知机械位置的
+    // 机械臂突然拉向记忆姿态。
+    if let Err(error) = pwm.set_all_off() {
+        log::error!("failed to keep servos silent at boot: {error:?}");
     }
+    log::info!("servo output is silent until an explicit enable command arrives");
 
     let mut last_telemetry = Instant::now();
     let mut last_discovery = Instant::now();
+    let mut last_goal: Option<Instant> = None;
     let telemetry_multicast: SocketAddr = TELEMETRY_MULTICAST
         .parse()
         .expect("valid telemetry multicast address");
 
     loop {
         let cycle_started = Instant::now();
-        receive_pending_commands(&socket, &mut state, &mut nvs);
+        let events = receive_pending_commands(&socket, &mut state, &mut nvs);
+        let mut apply = false;
 
-        let mut positions_to_apply = None;
+        if events.release {
+            let cancelled = state.release_output();
+            last_goal = None;
+            if let Err(error) = pwm.set_all_off() {
+                log::error!("failed to release servo output: {error:?}");
+            }
+            log::warn!("servo output released (pulse off); cancelled_in_flight={cancelled}");
+        }
+
+        if events.enable {
+            last_goal = None;
+            apply = state.output_enabled();
+        }
+
+        if events.stop {
+            let cancelled = state.hold();
+            last_goal = None;
+            apply = state.output_enabled();
+            log::warn!(
+                "stop request: holding at {:?}; cancelled_in_flight={cancelled}",
+                state.current_deg
+            );
+        }
+
+        if events.goal {
+            last_goal = Some(Instant::now());
+        }
+
+        // 目标超时：取消在途轨迹并原地冻结，继续输出同一角度保持力矩。
+        if let Some(at) = last_goal {
+            if at.elapsed() >= GOAL_TIMEOUT {
+                last_goal = None;
+                let cancelled = state.hold();
+                if cancelled {
+                    log::warn!(
+                        "no new goal for {} ms; holding at {:?}",
+                        GOAL_TIMEOUT.as_millis(),
+                        state.current_deg
+                    );
+                }
+                apply = state.output_enabled();
+            }
+        }
+
+        if state.step() && state.output_enabled() {
+            apply = true;
+        }
+
         let mut telemetry_packet = None;
         let mut telemetry_peer = None;
-
-        if state.step() {
-            positions_to_apply = Some(state.current_deg);
-        }
 
         if last_telemetry.elapsed() >= TELEMETRY_INTERVAL {
             telemetry_packet = Some(JointStatePacket::from(state.telemetry()));
@@ -261,8 +373,8 @@ async fn control_loop(
             last_discovery = Instant::now();
         }
 
-        if let Some(positions) = positions_to_apply {
-            if let Err(error) = apply_joint_positions(&mut pwm, &positions) {
+        if apply {
+            if let Err(error) = apply_joint_positions(&mut pwm, &state.current_deg) {
                 log::error!("failed to apply arm pose: {error:?}");
             }
         }
@@ -283,6 +395,7 @@ async fn control_loop(
         }
 
         let elapsed = cycle_started.elapsed();
+        state.note_cycle(elapsed.as_millis() as u32);
         if elapsed < CONTROL_LOOP_PERIOD {
             Timer::after(embassy_time::Duration::from_millis(
                 (CONTROL_LOOP_PERIOD - elapsed).as_millis() as u64,

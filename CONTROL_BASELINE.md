@@ -70,7 +70,7 @@
 
 ## 5. 机械臂通道与映射
 
-`[源码]` 来自 `chassis/src/arm.rs` 与 `chassis/src/arm_firmware.rs`：
+`[源码]` 来自 `chassis/src/arm.rs` 与 `chassis/src/arm_firmware.rs`（2026-11-29 起这两份已合并为 `arm/src/arm.rs` 与 `arm/src/control.rs`，被两个固件共用）：
 
 | 关节 | PCA9685 通道 | 方向符号 | 角度偏移 | 关节限位 | 舵机范围 | 脉宽 |
 |---|---:|---:|---:|---|---|---|
@@ -218,3 +218,5 @@ Content-Type: application/json
 - `/api/arm` 忽略 UDP 发送错误，HTTP 200 不代表 ESP32 已收到。
 - ROS 桥发 `positions_deg`，合并固件期望 `position` 弧度；Web 已跑通不能证明 ROS 发令已通。
 - 上电自测会让底盘前进约 5 s；未架空前不要给驱动上电。
+
+> 2026-11-29 任务 C 已处理其中三条：急停改为整机停止、`/api/arm` 发送失败返回 502、删除上电自动前进。新的停止语义与台架验收表见 `STOP_BEHAVIOR.md`。本节其余条目保持基线原样，作为改动前的对照。

@@ -43,6 +43,9 @@ struct TelemetryState {
     peer: Option<String>,
     payload: Option<Value>,
     updated: Option<Instant>,
+    /// 机械臂遥测单独一格：底盘包与臂包共用 4211，互相覆盖会让页面抖动。
+    arm: Option<Value>,
+    arm_updated: Option<Instant>,
     devices: Vec<Value>,
 }
 
@@ -140,6 +143,7 @@ fn telemetry_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
         if let Ok(payload) = serde_json::from_slice::<Value>(&buf[..len]) {
             let mut state = telemetry.lock().unwrap();
             let packet_type = payload.get("type").and_then(Value::as_str);
+            let is_arm_state = packet_type == Some("joint_state");
             if payload.get("device").and_then(Value::as_str) == Some("arm") {
                 let mut device = payload.clone();
                 if let Some(object) = device.as_object_mut() { object.insert("peer".into(), json!(peer.ip().to_string())); }
@@ -150,9 +154,14 @@ fn telemetry_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
             // telemetry. Keep the last actual telemetry packet available to
             // the web page instead of replacing it with a packet without pose.
             if packet_type != Some("hello") {
-                state.peer = Some(peer.to_string());
-                state.payload = Some(payload);
-                state.updated = Some(Instant::now());
+                if is_arm_state {
+                    state.arm = Some(payload);
+                    state.arm_updated = Some(Instant::now());
+                } else {
+                    state.peer = Some(peer.to_string());
+                    state.payload = Some(payload);
+                    state.updated = Some(Instant::now());
+                }
             }
         }
     }
@@ -176,6 +185,23 @@ fn discovery_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
 
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).unwrap()
+}
+
+/// 单播一条机械臂命令。返回值只代表「整包已交给本机网络栈」，
+/// 设备接受与执行到位必须另由遥测确认。
+fn send_arm_command(host: &str, payload: Value) -> io::Result<()> {
+    let socket = UdpSocket::bind("0.0.0.0:0")?;
+    socket.send_to(payload.to_string().as_bytes(), format!("{host}:8888"))?;
+    Ok(())
+}
+
+fn arm_action(action: &str) -> Option<Value> {
+    match action {
+        "enable" => Some(json!({"type": "enable"})),
+        "stop" => Some(json!({"type": "stop"})),
+        "release" => Some(json!({"type": "release"})),
+        _ => None,
+    }
 }
 
 fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -230,9 +256,13 @@ fn web() -> io::Result<()> {
                 let age = telemetry
                     .updated
                     .map(|time| time.elapsed().as_millis() as u64);
+                let arm_age = telemetry
+                    .arm_updated
+                    .map(|time| time.elapsed().as_millis() as u64);
                 let _ = request.respond(json_response(json!({
                     "command": {"left":command.left,"right":command.right,"armed":command.armed && command.updated.elapsed() <= DEADMAN},
                     "telemetry":telemetry.payload,"peer":telemetry.peer,"telemetry_age_ms":age,
+                    "arm":telemetry.arm,"arm_age_ms":arm_age,
                     "online": age.map(|value| value < 1000).unwrap_or(false) || !telemetry.devices.is_empty(),
                     "devices": telemetry.devices
                 })));
@@ -267,6 +297,94 @@ fn web() -> io::Result<()> {
                 state.updated = Instant::now();
                 let _ = request.respond(json_response(json!({"ok":true})));
             }
+            // 整机停止：底盘立即清零，机械臂取消在途轨迹并原地保持。
+            // 机械臂侧只回报「已发送」，到位与否由遥测的 holding 字段确认。
+            (&Method::Post, "/api/estop") => {
+                let mut body = String::new();
+                let parsed = request
+                    .as_reader()
+                    .take(4096)
+                    .read_to_string(&mut body)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<Value>(&body).ok());
+                let host = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("host"))
+                    .and_then(Value::as_str)
+                    .map(|value| value.to_owned());
+
+                {
+                    let mut state = control.lock().unwrap();
+                    state.left = 0;
+                    state.right = 0;
+                    state.armed = false;
+                    state.updated = Instant::now();
+                }
+
+                let arm = match host.as_deref() {
+                    Some(host) => match send_arm_command(host, json!({"type": "stop"})) {
+                        Ok(()) => "sent",
+                        Err(error) => {
+                            eprintln!("Arm stop to {host} failed: {error}");
+                            "error"
+                        }
+                    },
+                    None => "no-host",
+                };
+
+                let _ = request.respond(json_response(json!({
+                    "ok": true,
+                    "chassis": "stopped",
+                    "arm": arm,
+                })));
+            }
+            (&Method::Post, "/api/arm/control") => {
+                let mut body = String::new();
+                let parsed = request
+                    .as_reader()
+                    .take(4096)
+                    .read_to_string(&mut body)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<Value>(&body).ok());
+                let host = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("host"))
+                    .and_then(Value::as_str)
+                    .map(|value| value.to_owned());
+                let action = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("action"))
+                    .and_then(Value::as_str)
+                    .map(|value| value.to_owned());
+
+                let (Some(host), Some(action)) = (host, action) else {
+                    let _ = request.respond(
+                        json_response(json!({"ok":false,"error":"host and action required"}))
+                            .with_status_code(StatusCode(400)),
+                    );
+                    continue;
+                };
+                let Some(message) = arm_action(&action) else {
+                    let _ = request.respond(
+                        json_response(
+                            json!({"ok":false,"error":"action must be enable, stop or release"}),
+                        )
+                        .with_status_code(StatusCode(400)),
+                    );
+                    continue;
+                };
+                match send_arm_command(&host, message) {
+                    Ok(()) => {
+                        let _ = request.respond(json_response(json!({"ok":true,"sent":action})));
+                    }
+                    Err(error) => {
+                        let _ = request.respond(
+                            json_response(json!({"ok":false,"error":error.to_string()}))
+                                .with_status_code(StatusCode(502)),
+                        );
+                    }
+                }
+            }
             (&Method::Post, "/api/arm/startup") => {
                 let mut body = String::new();
                 let parsed = request.as_reader().take(4096).read_to_string(&mut body).ok().and_then(|_| serde_json::from_str::<Value>(&body).ok());
@@ -295,8 +413,66 @@ fn web() -> io::Result<()> {
             }
             (&Method::Post, "/api/arm") => {
                 let mut body = String::new();
-                let parsed = request.as_reader().take(4096).read_to_string(&mut body).ok().and_then(|_| serde_json::from_str::<Value>(&body).ok());
-                if let Some(value) = parsed { if let (Some(host), Some(position)) = (value.get("host").and_then(Value::as_str), value.get("position").and_then(Value::as_array)) { let socket = UdpSocket::bind("0.0.0.0:0"); if let Ok(socket) = socket { let speed_scale = value.get("speed_scale").and_then(Value::as_f64).unwrap_or(1.0); let payload = json!({"type":"joint_goal","name":["joint_1","joint_2","joint_3","joint_4","joint_5"],"position":position,"speed_scale":speed_scale}); let _ = socket.send_to(payload.to_string().as_bytes(), format!("{host}:8888")); } let _ = request.respond(json_response(json!({"ok":true}))); } else { let _ = request.respond(json_response(json!({"ok":false})).with_status_code(StatusCode(400))); } } else { let _ = request.respond(json_response(json!({"ok":false})).with_status_code(StatusCode(400))); }
+                let parsed = request
+                    .as_reader()
+                    .take(4096)
+                    .read_to_string(&mut body)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<Value>(&body).ok());
+                let host = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("host"))
+                    .and_then(Value::as_str)
+                    .map(|value| value.to_owned());
+                let position = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("position"))
+                    .and_then(Value::as_array)
+                    .cloned();
+                let speed_scale = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("speed_scale"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+
+                let (Some(host), Some(position)) = (host, position) else {
+                    let _ = request.respond(
+                        json_response(json!({"ok":false,"error":"host and position required"}))
+                            .with_status_code(StatusCode(400)),
+                    );
+                    continue;
+                };
+                let valid = position.len() == 5
+                    && position
+                        .iter()
+                        .all(|value| value.as_f64().map(f64::is_finite).unwrap_or(false));
+                if !valid {
+                    let _ = request.respond(
+                        json_response(
+                            json!({"ok":false,"error":"position must contain five finite numbers"}),
+                        )
+                        .with_status_code(StatusCode(400)),
+                    );
+                    continue;
+                }
+
+                let payload = json!({
+                    "type": "joint_goal",
+                    "name": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5"],
+                    "position": position,
+                    "speed_scale": speed_scale,
+                });
+                match send_arm_command(&host, payload) {
+                    Ok(()) => {
+                        let _ = request.respond(json_response(json!({"ok":true,"sent":true})));
+                    }
+                    Err(error) => {
+                        let _ = request.respond(
+                            json_response(json!({"ok":false,"error":error.to_string()}))
+                                .with_status_code(StatusCode(502)),
+                        );
+                    }
+                }
             }
             _ => {
                 let _ = request.respond(Response::empty(StatusCode(404)));
