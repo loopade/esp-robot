@@ -27,7 +27,11 @@ pub struct ArmConfig {
 pub const ARM_CONFIG: ArmConfig = ArmConfig {
     servo_channels: [0, 1, 2, 3, 4],
     home_position_deg: [0.0, 0.0, 0.0, 0.0, 0.0],
-    direction_signs: [-1.0, -1.0, 1.0, 1.0, 1.0],
+    // 实车实测（2026-11-29，项目主人通电确认）：五个关节统一是「URDF/Fusion 正方向
+    // = 舵机角度增大」。初版这里给 J1/J2 写了 -1，那只是初始化项目时的推测、从未
+    // 实测，结果实车 J1/J2 与 Fusion 相反、J3/J4/J5 一致。全部取 +1。
+    // 翻转只改运动方向：joint 0° 仍映射到 offset=90°，所以使能时保持上电姿态不受影响。
+    direction_signs: [1.0, 1.0, 1.0, 1.0, 1.0],
     angle_offsets_deg: [90.0, 90.0, 90.0, 90.0, 90.0],
     min_angle_deg: [-90.0, -90.0, -90.0, -90.0, -90.0],
     max_angle_deg: [90.0, 90.0, 90.0, 90.0, 90.0],
