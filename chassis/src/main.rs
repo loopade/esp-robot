@@ -39,9 +39,13 @@ const CONTROL_PERIOD_MS: u64 = 20;
 const MAX_DUTY_PER_MILLE: i32 = 850;
 const SLEW_PER_TICK: i32 = 45;
 
-// Change either value to -1 if that track runs backward during a forward command.
-const LEFT_POLARITY: i32 = 1;
-const RIGHT_POLARITY: i32 = 1;
+// 实车接线与 README 的端口表相反（2026-11-29 网页实测：前进/后退相反、左右转正确）：
+// GPIO32/33 那块 BTS7960 驱动的是左履带，GPIO25/26 驱动的是右履带，而且两路正相
+// 都对应倒车。两条履带交叉 + 两路同相取反，合起来正好是「直线反向、转向不变」。
+// 下面按实车把左右履带的驱动器对调（见 drive_task 里的构造顺序），极性各取 -1，
+// 这样对上层仍然保持「正数 = 前进、left = 左履带」，网页/手柄/ROS 全部共用这一处。
+const LEFT_POLARITY: i32 = -1;
+const RIGHT_POLARITY: i32 = -1;
 
 pub(crate) static WIFI_READY: AtomicBool = AtomicBool::new(false);
 
@@ -184,8 +188,11 @@ async fn drive_task(
     pin14: esp_idf_hal::gpio::Gpio14,
     ledc: esp_idf_hal::ledc::LEDC,
 ) {
-    let mut left_en = PinDriver::output(pin27).unwrap();
-    let mut right_en = PinDriver::output(pin14).unwrap();
+    // 端口与履带的对应关系按实车接线来（与 README 的接线表相反，见 LEFT_POLARITY 注释）：
+    // 左履带 = GPIO32/33（channel2/3），右履带 = GPIO25/26（channel0/1）；
+    // 左板 EN = GPIO14，右板 EN = GPIO27。
+    let mut left_en = PinDriver::output(pin14).unwrap();
+    let mut right_en = PinDriver::output(pin27).unwrap();
     left_en.set_low().unwrap();
     right_en.set_low().unwrap();
 
@@ -194,10 +201,10 @@ async fn drive_task(
         .resolution(ledc_config::Resolution::Bits10);
     let timer = Rc::new(LedcTimerDriver::new(ledc.timer0, &timer_config).unwrap());
 
-    let mut left_forward = LedcDriver::new(ledc.channel0, timer.clone(), pin25).unwrap();
-    let mut left_reverse = LedcDriver::new(ledc.channel1, timer.clone(), pin26).unwrap();
-    let mut right_forward = LedcDriver::new(ledc.channel2, timer.clone(), pin32).unwrap();
-    let mut right_reverse = LedcDriver::new(ledc.channel3, timer, pin33).unwrap();
+    let mut left_forward = LedcDriver::new(ledc.channel2, timer.clone(), pin32).unwrap();
+    let mut left_reverse = LedcDriver::new(ledc.channel3, timer.clone(), pin33).unwrap();
+    let mut right_forward = LedcDriver::new(ledc.channel0, timer.clone(), pin25).unwrap();
+    let mut right_reverse = LedcDriver::new(ledc.channel1, timer, pin26).unwrap();
     let hw_max = left_forward.get_max_duty();
     let limit = hw_max as i32 * MAX_DUTY_PER_MILLE / 1000;
 

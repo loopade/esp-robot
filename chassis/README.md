@@ -6,7 +6,7 @@
 
 接线时断开 18 V 电池。电机电流不能经过 ESP32、面包板或杜邦线。
 
-| ESP32 | 左 BTS7960 / IBT-2 |
+| ESP32 | GPIO25/26 这块 BTS7960 / IBT-2 |
 |---|---|
 | GPIO25 | RPWM |
 | GPIO26 | LPWM |
@@ -14,13 +14,19 @@
 | 5V/VIN | VCC |
 | GND | GND |
 
-| ESP32 | 右 BTS7960 / IBT-2 |
+| ESP32 | GPIO32/33 这块 BTS7960 / IBT-2 |
 |---|---|
 | GPIO32 | RPWM |
 | GPIO33 | LPWM |
 | GPIO14 | R_EN 与 L_EN（在驱动器端短接） |
 | 5V/VIN | VCC |
 | GND | GND |
+
+**实车对应关系（2026-11-29 网页实测确认）**：GPIO32/33 这块接的是**左**履带，
+GPIO25/26 这块接的是**右**履带；两块驱动器的 PWM 正相相对"前进"都是倒车。
+固件已经按这个现状配置（`src/main.rs` 的 `LEFT_POLARITY`/`RIGHT_POLARITY` 取 `-1`，
+左右履带的 LEDC 通道与 EN 也对调），所以对上层仍然保持"正数 = 前进、left = 左履带"。
+如果以后把线改回上表的左右顺序、并按正相接对，记得把这两处改回去。
 
 每块 BTS7960：
 
@@ -96,5 +102,9 @@ espflash flash --monitor --port COM5 target/xtensa-esp32-espidf/release/tracked-
 ## 首次动力测试
 
 先架空两条履带并降低保险丝/电源限流，通过Web控制台低速测试。若某侧方向相反，断电后交换该电机
-`M+`/`M-`，或将 `src/main.rs` 对应的 `LEFT_POLARITY`/`RIGHT_POLARITY` 改为 `-1`。
+`M+`/`M-`，或改 `src/main.rs` 里该侧履带对应的极性常量。
+
+单侧排查用 `robot-control-center drive 300 0 2`（只有 `left` 通道出力）：看动的是哪条履带、
+往哪个方向转，就能确定端口与履带的对应关系和正相方向，不必靠按键试。如果整车的"前进"方向
+和"转向"同时反了，那是两侧同相取反，与左右是否接反是两件独立的事，别只改一处。
 确认松开页面按钮、关闭控制页面、网络断开和指令超时都能停车后，再落地测试。
