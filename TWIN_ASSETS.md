@@ -130,7 +130,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 **静态一致性校验（2026-11-29，已通过）**
 - Windows 侧没有 `colcon` / `ros2`，ROS 2 装在 WSL 里；Windows 侧只能用 `tools/urdf_static_check.py` 做离线校验：link 名唯一、joint 的 parent/child 有效、每个 mesh 的 STL 存在、scale 一致、mimic 指向有效关节、从 `base_link` 可达全部 link 且只有一个根。
-- 结果：link=21、joint=20、STL=24，`FAIL` 项为空；两处 mimic 为 `joint_1_slave → joint_1`、`joint_5_slave → joint_5`，倍率仍是 `+1.0`。
+- 结果：link=21、joint=20、STL=24，`FAIL` 项为空；两处 mimic 为 `joint_1_slave → joint_1`、`joint_5_slave → joint_5`，倍率当时是 `+1.0`（**已被 2026-11-29 晚重导出取代，改为 `−1.0`，见第 10 节**）。
 - 复跑：`python tools/urdf_static_check.py [包目录]`，默认包目录为 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`。
 - 此校验**不替代** `colcon build` 与 RViz 加载。
 
@@ -151,26 +151,61 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 脚本修正：本脚本开了 `nounset`，而 ROS 的 `setup.bash` 会引用未定义变量，改用 `source_setup` 在 source 前后临时关 `-u`。RViz 检查原来用 `QT_QPA_PLATFORM=offscreen`，实测拿不到 `parentWindowHandle`、必然 100 次重试后崩溃，改成跑包内 `display.launch.py`（它自带 `xcb` + llvmpipe）。
 - 同轮加入尺寸表：按 STL 包围盒 × scale 输出每个 link 的最大边与质量，用来发现单位/比例错配。`base_link` 159×238×76 mm、`鹅型壳_1` 214×349×122 mm、`J3臂_1` 32×116×36 mm，量级正常，确认 STL 是毫米、`scale=0.001` 正确。
 
-**关节表（2026-11-29，从展开后的 URDF 读出）**
+**关节表（2026-11-29 晚，重新导出后实测口径）**
 
-| 关节 | 类型 | 轴 | 限位 | 备注 |
+轴列是「该关节 +10° 时子件的世界旋转轴」，由 Fusion 实测得到，不是从 CAD 猜的。
+
+| 关节 | 类型 | 世界轴 | 限位 | 备注 |
 |---|---|---|---|---|
-| `joint_1` | continuous | +Z | 无 | 主动齿轮，无限位 |
-| `joint_1_slave` | continuous | +Z | 无 | mimic `joint_1` × `+1.0` |
-| `joint_2` | revolute | −X | −135° … 0° | |
+| `joint_1` | revolute | +Z | −90° … +90° | 主动齿轮 |
+| `joint_1_slave` | continuous | +Z | 无 | mimic `joint_1` × **−1.0**；从动件不需要行程 |
+| `joint_2` | revolute | −X | −45° … +90° | 0° = 竖直朝上，+90° = 水平朝前 |
 | `joint_3` | revolute | −X | −90° … +90° | |
-| `joint_4` | continuous | +Y | 无 | 夹爪整体旋转 |
-| `joint_5` | revolute | +X | 0° … +105° | 夹爪开合 |
-| `joint_5_slave` | revolute | +X | −105° … 0° | mimic `joint_5` × `+1.0` |
+| `joint_4` | revolute | +Z | −90° … +90° | 夹爪整体旋转 |
+| `joint_5` | revolute | +X | −90° … +15° | 夹爪开合，主动 |
+| `joint_5_slave` | revolute | +X | −15° … +90° | mimic `joint_5` × **−1.0**，限位正好是主轴取反 |
 
-**本轮发现的问题（脚本修不了，需回到 Fusion 装配或导出器处理）**
-1. `joint_1`、`joint_1_slave`、`joint_4` 是 `continuous`。实物是 ±90° 舵机，`joint_trajectory_controller` 不接无限位关节，continuous 语义也与舵机不符。理想状态：在 Fusion 里按舵机行程建成 revolute 并写上下限，不带“无限旋转”进来。
-2. 限位与固件不统一：URDF 是 −135…0° / ±90° / 0…105°，固件和网页统一按 ±90° 裁剪。两边必须先对齐，否则 ROS 发令会被固件静默裁掉。
-3. `joint_5_slave` 自身限位是 −105…0°，而 `mimic multiplier=+1.0` 会让它跟随主齿轮走 0…105°，**落在自己声明的限位之外**，数值上自相矛盾。啮合齿轮应反向，倍率大概率该是 `−1.0`；`joint_1_slave` 轴向量与主轴同向、倍率也是 `+1.0`，同样可疑。仍需架空运动验证，不能只看 CAD。
-4. KDL/RViz 提示根 link `base_link` 带惯量（KDL 不支持），`夹爪主动齿轮_1`、`夹爪从动齿轮_1` 的惯量被判定不合理。前者源于把底盘当普通刚体导出，接入 `robot_state_publisher`/控制器前应在 Fusion 侧处理，最终给根 link 单独的 dummy link。
-5. 质量来自 CAD 默认密度：`手机_1` 1.206 kg、`电池_1` 1.907 kg 明显偏离实物，整机 12.841 kg 不能直接当动力学输入，接 Gazebo 前按实测重量改。
+七个主动/从动关节的转向已逐条实测（在 Fusion 里给 +10°、读子件变换算轴角，随后复位），与 URDF 展开后的世界轴完全一致。
 
-**剩余（需实物或主观判断）**
-- 零位姿态、各轴正方向、夹爪联动符号：架空后逐轴给 +5°，看实际转向是否与 RViz 一致。
+**本轮已解决（2026-11-29 晚重新导出）**
+1. `joint_1`、`joint_4` 已由 `continuous` 改为 `revolute` 并写入行程。`joint_1_slave` 保持 `continuous`——它由 mimic 驱动，本身不该有独立行程。
+2. 全部限位现在都落在固件的 ±90° 裁剪范围内（`joint_2` −45…+90、`joint_5` −90…+15），ROS 侧发令不会再被固件静默裁掉。
+3. 两处 `mimic` 改为 `−1.0`：`joint_5_slave` 的 `−15…+90` 正好等于 `joint_5` 的 `−90…+15` 取反，数值自洽。原来 `+1.0` 的说法是错的——当时判断依据是「世界轴反向」，而那个反向来自下面第 3 条导出器 bug，不是真实转向。
+
+**仍未解决**
+1. KDL/RViz 仍提示根 link `base_link` 带惯量（KDL 不支持根 link 有惯量）。接入控制器前应给根 link 单独加 dummy link，或在 `robot_state_publisher` 前把根惯量剥掉。
+2. 质量仍来自 CAD 默认密度：`手机_1` 1.206 kg、`电池_1` 1.907 kg 明显偏离实物，整机 12.841 kg 不能直接当动力学输入，接 Gazebo 前按实测重量改。
+3. 零位语义变了：**当前模型零位是「大臂竖直朝上」**，`joint_2=+90°` 才是水平朝前（也就是旧包 11-27 版本的零位）。固件/网页里 `joint_2` 的 0° 如果对应水平朝前，控制层必须加一个 +90° 的偏置，否则上电后大臂会竖着。这条要和 `CONTROL_BASELINE.md` 的通道定义对齐。
+
+**剩余（需实物）**
+- 各轴正方向符号：架空后逐轴给 +5°，看实际转向是否与 RViz 一致。本次已确认「Fusion 与 URDF 一致」，但「Fusion 与实物一致」仍需通电验证。
 - 一个已知长度：用卡尺量 `J3臂_1` 或底盘宽，与 116 mm / 159 mm 对照。
 - 录制帧进 RViz 与实物比对，依赖任务 B 的成对帧。
+
+## 10. 2026-11-29 晚：重新导出 + 导出器三个 bug
+
+用户重新建模后重新导出。这次没有靠眼睛看 RViz，而是把 Fusion 里 21 个 occurrence 的完整变换矩阵 dump 出来，对 URDF 做正向运动学逐件比对（位置 + 姿态），并逐关节实测转向。
+
+**修掉的三个导出器 bug**（都在 `core/Joint.py`，已写回 `C:\Users\ming8\AppData\Roaming\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，原件备份为 `Joint.py.bak_20261129`）
+
+1. **link 原点取了 joint origin**。`joint_origin` 用的是 `geometryOrOriginTwo.origin`（约束点，可能落在构件任意位置），而 STL 是按 occurrence 本地坐标导出的，两者不是同一坐标系。每段 link 相对自己的 mesh 错位几毫米到几十毫米，沿链累积后整条臂散架。改成用 `occurrenceOne.transform.translation`（子件 occurrence 原点）。
+2. **万向锁导致 rpy 出错**。`relative_rpy` 的退化分支判据是 `cos(pitch) > 1e-8`，而 `joint_4` 的真实相对旋转是精确的 `Ry(−90°)`，算出的 `cos(pitch)=1.8e-7` 刚好越过阈值，于是用 `atan2(1e-15 噪声, 1e-16 噪声)` 解出 `(−88.7°, −90°, −88.2°)`，拼回去偏 **177°**。夹爪一直歪着就是这个原因，跟 J1 没关系。改成同时给「常规分解」和「roll=0 退化分解」两个候选，取重建误差更小的。
+3. **`<axis>` 用的是模型空间方向**。Fusion 的 `rotationAxisVector` / `slideDirectionVector` 返回的是模型世界坐标系方向，而 URDF 要求写在子连杆坐标系里。实测七个关节的返回值全部等于世界轴。新增 `axis_in_child()`，左乘子件旋转的转置后再归一化。
+
+**验收结果**
+
+| 检查 | 结果 |
+|---|---|
+| 几何（21 个 occurrence，位置 + 姿态） | 20/20 全部 0.0 mm / 0.0° |
+| 关节转向（7 个关节） | 7/7 与 Fusion 实测轴一致 |
+| `colcon build` | PASS（1.3 s） |
+| xacro 展开 / URDF 结构 / mesh | PASS：link=21、joint=20、root=`base_link` |
+| `robot_state_publisher` | PASS |
+| `display.launch.py` | PASS，12 s 无崩溃 |
+
+报告：`/tmp/twin_verify_20261129_190540.{log,urdf,launch.log}`。
+
+**踩坑记录**
+- Fusion 的 Python 进程常驻，改了磁盘上的导出器代码必须清 `sys.modules` 里的 `FusionUrdf*` 才生效，否则跑的还是内存里的旧模块。
+- 导出器不生成 `<mimic>`。本次导出后手工补了两行（`−1.0`），以后每次重新导出都要补，或改导出器按 `*_slave` 自动生成。
+- 旧包备份：`arm_description_legacy_20261129`（41 个文件，与 11-27 版结构一致）。
