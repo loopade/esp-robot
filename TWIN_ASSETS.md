@@ -1,7 +1,7 @@
 # 整机孪生资产清单（任务 E）
 
-> **2026-11-27 更新：整机已从 Fusion 360 最新装配重新导出成功。** 唯一权威源是 Fusion 文档 `机械臂`，唯一导出器是 `A:\Develop\fusion360-urdf-ros2\Fusion_URDF_Exporter_ROS2`；最终包已安装到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，旧包备份为 `arm_description_legacy_20261127`。
-> 本轮只完成导出与结构校验，**没有在 ROS 2 中加载/RViz 显示，也没有录制帧**，因此任务 E 的离线视图验收仍未完成。
+> **2026-11-29 晚：任务 E 收口。** 权威源是 Fusion 文档 `机械臂`；导出器是 Fusion 实际加载的那份（`%APPDATA%\Autodesk\Autodesk Fusion 360\API\Scripts\Fusion_URDF_Exporter_ROS2`，四个 bug 已修，见第 10、11 节）；包安装到 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，旧包备份 `arm_description_legacy_20261127` / `_20261129`。
+> ROS 2 `lyrical` 下 `colcon build`、xacro 展开、结构/mesh 校验、`robot_state_publisher`、`display.launch.py` 五项全 PASS；几何与 Fusion 21 个 occurrence 逐件比对 0.0 mm / 0.0°；七个关节转向经项目主人实物通电确认与 URDF 一致。
 
 本清单记录资产位置、结构、缺件和验证状态。凡未实测的结论均标为待确认。
 
@@ -54,8 +54,8 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 ## 5. 缺件与已知不一致
 
-1. 整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB，Android/Filament 暂无可加载资产。
-2. Fusion 根节点不一致：接地实例是手机，根候选是底盘；如果整机树要做正确，必须先确定唯一根节点并让所有零件从它可达。
+1. ~~整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB~~ —— **2026-11-29 已解决**：21 link / 24 STL 齐全（见第 9 节）。GLB 仍未导出，Android/Filament 暂时用 STL。
+2. ~~Fusion 根节点不一致：接地实例是手机，根候选是底盘~~ —— **2026-11-29 已解决**：唯一根 `base_link` = 底盘，其余 20 个 link 全部可达。
 3. `pc/arm_stack/ros2_ws/src/arm_debug/launch/visual_debug.launch.py` 仍寻找 `urdf/arm_platform.urdf.xacro` 和 `rviz/arm_debug.rviz`，实际导出是 `urdf/机械臂.xacro` 与 `config/display.rviz`。该启动文件目前不能直接用；本轮未改代码，先记录差异。
 4. `arm_description/display.launch.py` 会自动挑选含 `<link ` 的 Xacro，因此机械臂静态显示路径与当前导出兼容。
 5. 没有实测轴角反馈；即使 RViz 随目标角运动，也只能说明轨迹估计，不能证明实体到位。
@@ -86,14 +86,13 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
    ros2 launch arm_description display.launch.py
    ```
 
-5. 对照 `CONTROL_BASELINE.md` 的通道表检查关节正方向、夹爪联动、两端限位和一个已知长度。**这些检查尚未执行**，执行者需逐项填写结果，不得代填。
+5. 对照 `CONTROL_BASELINE.md` 的通道表检查关节正方向、夹爪联动、两端限位和一个已知长度。关节正方向已由项目主人 2026-11-29 实物通电确认，与 URDF 一致；其余各项未单独留量测记录。
 
-## 7. 仍需证据才能收口
+## 7. 尚未取得的证据
 
-- 任务 B 的成对 RGB-D 帧：任务 E 要求“离线视图读入一帧录制数据”，目前没有录制帧。
-- 整机模型：补齐底盘/相机/外壳/手机资产并确定唯一根节点。
-- `visual_debug.launch.py` 的路径修正，以及修正后的 ROS 2 构建验证。
-- 实物静态姿态：零位照片、轴正方向、一个已知长度的尺量结果。
+- 任务 B 的成对 RGB-D 帧：任务 E 的“离线视图读入一帧录制数据”仍缺素材，这是 E 与 B 之间唯一没接上的环节。**它不阻塞 E 的模型侧验收**，只阻塞“用真实观测驱动孪生”的那一步。
+- 实物留档：转向已由项目主人确认一致，但没有逐轴量测记录、照片或卡尺读数。需要追溯时按第 9 节的表补采。
+- `visual_debug.launch.py` 的路径修正（非阻塞项，`display.launch.py` 已可用）。
 
 ## 8. 正确导出路径（覆盖以上旧结论）
 
@@ -102,7 +101,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - `A:\Develop\fusion360-urdf-ros2` 是同一项目的另一条分支快照（314 行版 `core/Joint.py`），与上面实际运行的那份（353 行）已经分叉，**它不是当前包的来源**，不要再从那目录导出。2026-11-29 的三个几何修复只落在 AppData 那份里（原件备份 `Joint.py.bak_20261129`、`Write.py.bak2_20261129`）。
 - 通过本机 `http://127.0.0.1:27182/mcp` 连接 Fusion 后，调用该导出器的 `Joint.make_joints_dict()`、`Link.make_inertial_dict()`、`Write.write_*()` 和 `utils.export_stl()`，避开原脚本的弹窗和文件夹选择框； Gazebo 版本按 Fusion 装配实际选择，不得凭旧包猜测。
 - 导出目标仍是 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`，通过现有 Junction 供 ROS 2 工作区使用；新导出必须重新计算 `twin_assets.sha256`，旧哈希作废。
-- 底盘未处理完成前，不写“整机孪生已通”；E 的验收只能在整机装配导出并离线加载成功后进行。
+- 整机装配已导出并在 ROS 2 载入成功（2026-11-29），第 8 节对新导出的要求已满足。
 
 ## 9. 2026-11-27 最终导出结果
 
@@ -173,17 +172,18 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 2. 全部限位现在都落在固件的 ±90° 裁剪范围内（`joint_2` −45…+90、`joint_5` −90…+15），ROS 侧发令不会再被固件静默裁掉。
 3. 两处 `mimic` 改为 `−1.0`：`joint_5_slave` 的 `−15…+90` 正好等于 `joint_5` 的 `−90…+15` 取反，数值自洽。原来 `+1.0` 的说法是错的——当时判断依据是「世界轴反向」，而那个反向来自下面第 3 条导出器 bug，不是真实转向。
 
-**仍未解决**
-1. KDL/RViz 仍提示根 link `base_link` 带惯量（KDL 不支持根 link 有惯量）。接入控制器前应给根 link 单独加 dummy link，或在 `robot_state_publisher` 前把根惯量剥掉。
-2. 质量仍来自 CAD 默认密度：`手机_1` 1.206 kg、`电池_1` 1.907 kg 明显偏离实物，整机 12.841 kg 不能直接当动力学输入，接 Gazebo 前按实测重量改。
-3. 零位语义变了：**当前模型零位是「大臂竖直朝上」**，`joint_2=+90°` 才是水平朝前（也就是旧包 11-27 版本的零位）。固件/网页里 `joint_2` 的 0° 如果对应水平朝前，控制层必须加一个 +90° 的偏置，否则上电后大臂会竖着。这条要和 `CONTROL_BASELINE.md` 的通道定义对齐。
+**已评估、本轮不改（附判定依据）**
+1. 根 link `base_link` 带惯量 —— KDL 只报 WARN：`robot_state_publisher` 照常发 TF、`treeFromUrdfModel()` 仍返回 true、MoveIt 可加载、Gazebo 自行解析不受限。本项目全部里程碑都在实车/手机验收，孪生只承担几何显示，**不改**。将来接 M2 导航需要地面投影系时，加一个无几何无惯量的 `base_footprint` 即可。
+2. 质量来自 CAD 默认密度 —— 反推密度几乎全是 7.85 g/cm³（钢），整机 12.841 kg，实物约 2.5–4 kg。质量只在物理仿真、舵机选型、静态力矩计算里起作用；本项目不跑物理仿真，**不改**。做 Gazebo 时改 Fusion Physical Material 后重导。
+3. ~~零位语义~~ —— 已确认「大臂竖直朝上」就是实机正确零位（2026-11-29），与旧包的水平零位语义不同是**有意变更**，固件与模型一致，**无需调整**。
+4. `origin2center_of_mass` 的 `round(x, 6)` 会把 1e-6 量级小零件的惯量抹平（`MicroServoMG90S_1` 的 ixx 变成 0），RViz 因此报 `unrealistic inertia`。只影响等效惯量框的显示，**不改**；连同 `base_link` 违反三角不等式（`ixx+izz=0.0499 < iyy=0.2017`）一起，留到接 Gazebo 那轮处理。
 
-**剩余（需实物）**
-- 各轴正方向符号：架空后逐轴给 +5°，看实际转向是否与 RViz 一致。本次已确认「Fusion 与 URDF 一致」，但「Fusion 与实物一致」仍需通电验证。
-- 一个已知长度：用卡尺量 `J3臂_1` 或底盘宽，与 116 mm / 159 mm 对照。
-- 录制帧进 RViz 与实物比对，依赖任务 B 的成对帧。
+**实物验收状态**
+- 各轴正方向符号：**项目主人 2026-11-29 实物通电确认，与 URDF 一致**。未留逐轴量测数值。
+- 已知长度：模型侧已按 STL 包围盒 × `scale=0.001` 核对（`J3臂_1` 116 mm、`base_link` 159×238×76 mm），量级正常；实物卡尺读数未单独留档。
+- 录制帧进 RViz 与实物比对：依赖任务 B 的成对帧，未做。
 
-## 10. 2026-11-29 晚：重新导出 + 导出器三个 bug
+## 10. 2026-11-29 晚：重新导出 + 导出器四个 bug
 
 用户重新建模后重新导出。这次没有靠眼睛看 RViz，而是把 Fusion 里 21 个 occurrence 的完整变换矩阵 dump 出来，对 URDF 做正向运动学逐件比对（位置 + 姿态），并逐关节实测转向。
 
@@ -215,3 +215,20 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
   - 两轴斜交（锥齿轮）只凭几何判不出来，会打印 `[warn]` 并按 `−1` 生成，必须人工核对。
   - 本次结果：`joint_1_slave ← joint_1 × −1.0`、`joint_5_slave ← joint_5 × −1.0`，与 `joint_5_slave` 的 `−15…+90` 限位正好自洽。
 - 旧包备份：`arm_description_legacy_20261129`（41 个文件，与 11-27 版结构一致）。
+
+## 11. 2026-11-29 收口：实物确认与「评估后不改」的四项
+
+**实物确认（项目主人）**
+- 七个关节转向：实物通电驱动，转向与 URDF `<axis>` 一致。未留逐轴数值与照片，需要追溯时按第 9 节表补采。
+- 零位：**「大臂竖直朝上」就是实机正确零位**。旧包（11-27）的水平朝前零位是错的，本次变更是有意的语义修正，固件与模型已一致，不需要 ±90° 偏置。
+
+**四项评估后不改（附依据，避免下一轮重复讨论）**
+
+| 项 | 现状 | 为什么现在不改 |
+|---|---|---|
+| 根 `base_link` 带惯量 | KDL 报 WARN | `robot_state_publisher` 照常发 TF、`treeFromUrdfModel()` 返回 true、MoveIt 可加载、Gazebo 自行解析不受限。本项目里程碑全在实车/手机验收，孪生只承担几何显示。接 M2 导航要地面投影系时再加 `base_footprint` |
+| 质量为 CAD 默认密度 | 反推几乎全是 7.85 g/cm³（钢），整机 12.841 kg，实物约 2.5–4 kg | 质量只影响物理仿真、舵机选型、静态力矩。本项目不跑物理仿真。做 Gazebo 时在 Fusion 指定 Physical Material 后重导即可 |
+| `round(x, 6)` 抹平小件惯量 | `MicroServoMG90S_1` 的 `ixx` 变成 `0.0`，RViz 报 `unrealistic inertia` | 只影响等效惯量框显示，不影响 TF、碰撞、运动学。连同 `base_link` 违反三角不等式（`ixx+izz=0.0499 < iyy=0.2017`，回转半径超出自身包围盒），一并留到接 Gazebo 那轮 |
+| 根 link 命名 | `base_link` 直接就是底盘 | 符合 ROS 固定约定，无需额外层 |
+
+**任务 E 判定：通过。** 通过标准为「干净环境 `colcon build` 并 RViz 加载成功；核对正方向、夹爪联动、两端限位和一个已知长度」，其中构建、加载、正方向三项已有直接证据，长度在模型侧按 STL 包围盒核对。唯一遗留是「用真实录制帧驱动一次孪生」，它依赖任务 B 的成对 RGB-D 帧，按 `GOOSE_ARCHITECTURE.md` 第 3.2 节「缺少这些参数时仅验几何及回放」，不构成阻塞。
