@@ -129,10 +129,15 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - `twin_assets.sha256` 已按新包重新生成；旧包备份在 `arm_description_legacy_20261127`。
 
 **静态一致性校验（2026-11-29，已通过）**
-- 本机无 ROS 2（`colcon` / `ros2` 均不可用），用 `tools/urdf_static_check.py` 对导出包做离线校验：link 名唯一、joint 的 parent/child 有效、每个 mesh 的 STL 存在、scale 一致、mimic 指向有效关节、从 `base_link` 可达全部 link 且只有一个根。
+- Windows 侧没有 `colcon` / `ros2`，ROS 2 装在 WSL 里；Windows 侧只能用 `tools/urdf_static_check.py` 做离线校验：link 名唯一、joint 的 parent/child 有效、每个 mesh 的 STL 存在、scale 一致、mimic 指向有效关节、从 `base_link` 可达全部 link 且只有一个根。
 - 结果：link=21、joint=20、STL=24，`FAIL` 项为空；两处 mimic 为 `joint_1_slave → joint_1`、`joint_5_slave → joint_5`，倍率仍是 `+1.0`。
 - 复跑：`python tools/urdf_static_check.py [包目录]`，默认包目录为 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`。
-- 此校验**不替代** `colcon build` 与 RViz 加载，只是本机条件下能做的离线一致性检查。
+- 此校验**不替代** `colcon build` 与 RViz 加载。
+
+**ROS 2 验收脚本（2026-11-29，已提交，待在 WSL 执行）**
+- `tools/verify_twin_wsl.sh`：在 WSL 里一次跑完 `colcon build`、xacro 展开、URDF 结构/mesh 检查、`robot_state_publisher` 加载、RViz headless 启动，并打印 mimic 参数供实物符号核对。
+- 运行：`bash /mnt/a/Develop/esp-robot/tools/verify_twin_wsl.sh`；工作区不在默认位置时设 `TWIN_WS=/你的/ros2_ws`。
+- 报告与展开后的 URDF 写到 `/tmp/twin_verify_<时间戳>.{log,urdf}`。
 
 **未完成**
-- 未在 ROS 2 中 `colcon build` / RViz 加载，未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的完整离线视图验收仍未完成。
+- 上述 WSL 脚本尚未执行；未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的完整离线视图验收仍未完成。
