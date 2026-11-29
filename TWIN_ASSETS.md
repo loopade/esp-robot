@@ -54,7 +54,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 ## 5. 缺件与已知不一致
 
-1. ~~整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB~~ —— **2026-11-29 已解决**：21 link / 24 STL 齐全（见第 9 节）。GLB 仍未导出，Android/Filament 暂时用 STL。
+1. ~~整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB~~ —— **2026-11-29 已解决**：21 link / 24 STL 齐全（见第 9 节）。GLB 不再需要：三维观测端改为 PC 的 RViz2，直接加载 URDF；手机只做车载计算卡，不渲染模型（依据见 `GOOSE_ARCHITECTURE.md` 2026-11-29 修订）。
 2. ~~Fusion 根节点不一致：接地实例是手机，根候选是底盘~~ —— **2026-11-29 已解决**：唯一根 `base_link` = 底盘，其余 20 个 link 全部可达。
 3. `pc/arm_stack/ros2_ws/src/arm_debug/launch/visual_debug.launch.py` 仍寻找 `urdf/arm_platform.urdf.xacro` 和 `rviz/arm_debug.rviz`，实际导出是 `urdf/机械臂.xacro` 与 `config/display.rviz`。该启动文件目前不能直接用；本轮未改代码，先记录差异。
 4. `arm_description/display.launch.py` 会自动挑选含 `<link ` 的 Xacro，因此机械臂静态显示路径与当前导出兼容。
