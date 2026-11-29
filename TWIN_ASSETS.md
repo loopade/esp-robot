@@ -128,5 +128,11 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - `urdf/机械臂.xacro`、`urdf/机械臂.gazebo`、`urdf/机械臂.ros2control`、display/gazebo launch、RViz 配置齐全。
 - `twin_assets.sha256` 已按新包重新生成；旧包备份在 `arm_description_legacy_20261127`。
 
+**静态一致性校验（2026-11-29，已通过）**
+- 本机无 ROS 2（`colcon` / `ros2` 均不可用），用 `tools/urdf_static_check.py` 对导出包做离线校验：link 名唯一、joint 的 parent/child 有效、每个 mesh 的 STL 存在、scale 一致、mimic 指向有效关节、从 `base_link` 可达全部 link 且只有一个根。
+- 结果：link=21、joint=20、STL=24，`FAIL` 项为空；两处 mimic 为 `joint_1_slave → joint_1`、`joint_5_slave → joint_5`，倍率仍是 `+1.0`。
+- 复跑：`python tools/urdf_static_check.py [包目录]`，默认包目录为 `D:\OneDrive\Design\3D\机械臂\ros2\arm_description`。
+- 此校验**不替代** `colcon build` 与 RViz 加载，只是本机条件下能做的离线一致性检查。
+
 **未完成**
-- 未在 ROS 2 中 `colcon build` / RViz 加载，未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的离线视图验收仍未完成。
+- 未在 ROS 2 中 `colcon build` / RViz 加载，未喂入录制帧；Xacro 中 `scale=0.001` 与实物尺寸未核对。任务 E 的完整离线视图验收仍未完成。
