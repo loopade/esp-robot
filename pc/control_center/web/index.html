@@ -19,7 +19,11 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
 <p>底盘与机械臂 · 局域网自动发现　<span id="status">等待设备</span></p>
 <section class="card">
   <h2>底盘控制</h2>
-  <input id="speed" type="range" min="50" max="850" value="300">
+  <div class="arm-options">
+    <label>速度 <input id="speed" type="range" min="50" max="850" value="300"></label>
+    <output id="speedOut">25.5%</output>
+    <span class="status" id="speedHint"></span>
+  </div>
   <div>
     <button data-a="forward">▲ 前进</button><button data-a="left">◀ 左转</button>
     <button id="stop">■ 急停</button><button data-a="right">▶ 右转</button>
@@ -64,6 +68,15 @@ const post=(u,d={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application
 
 /* ---------- 底盘：按住才动，任何中断都停车 ---------- */
 const vec={forward:[1,1],reverse:[-1,-1],left:[-1,1],right:[1,-1]};
+/* 滑杆数值是千分比，固件再乘 MAX_DUTY_PER_MILLE(850) 上限，所以真实占空比 = 值 × 0.085%。
+   没有数字回显时，滑杆停在最左端（50）只有 4.3% 占空比，履带带不动，看起来像"前进没反应"。 */
+const speedEl=$('speed'),speedOut=$('speedOut'),speedHint=$('speedHint');
+function syncSpeed(){
+  const duty=(+speedEl.value)*0.085;
+  speedOut.textContent=duty.toFixed(1)+'%';
+  speedHint.textContent=duty<12?'太慢，履带带不动，建议 20% 以上':'';
+}
+speedEl.addEventListener('input',syncSpeed);syncSpeed();
 let act=null,timer=null;
 function end(){
   if(timer){clearInterval(timer);timer=null}
