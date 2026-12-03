@@ -22,12 +22,49 @@
 - RGB 抓帧脚本：`capture.py`（Python ctypes 直调 OpenNI2.dll），可直接复用到机器人项目。
 
 关键路径：
-- OpenNI SDK（Win64）：`astra-test` 文件夹内的 `OpenNI_2.3.0.86.../Win64-Release`（NiViewer 在 `tools/NiViewer`）
+- **OpenNI SDK 已在本机，不要再下载**：`A:\工具\astra\OpenNI_2.3.0.86_202210111950_4c8f5aa4_beta6_windows\Win64-Release\`
+  - 运行时用的那份（含驱动）：`tools\NiViewer\`（`OpenNI2.dll` + `OpenNI.ini` + `OpenNI2\Drivers\orbbec.dll`）
+  - 该目录的 `orbbec.ini` 已调好：`UsbInterface=2`（BULK）、`[Depth] Resolution=1`（VGA 640×480）、深度输出格式默认 `100`（1 mm 整数）
+  - Python 用法：`os.add_dll_directory(NiViewer目录)` + `ctypes.WinDLL(OpenNI2.dll)`，`oniInitialize(NiViewer目录)`
+  - 2026-12-03 我又重复下了一份 114 MB 到工作区，已删；找东西先看这里
 - OpenNI SDK（Android）：`astra-android` 文件夹
 - 工作区原始下载若已清理，官方直链：
   - 驱动 `https://dl.orbbec3d.com/dist/drivers/win32/astra-win32-driver-4.3.0.22.zip`
-  - OpenNI Win `https://dl.orbbec3d.com/dist/openni2/v2.3.0.86-beta6/Orbbec_OpenNI_v2.3.0.86-beta6_windows_release.zip`
+  - OpenNI Win `https://dl.orbbec3d.com/dist/openni2/v2.3.0.86-beta6/Orbbec_OpenNI_v2.3.0.86-beta6_windows_release.zip`（注意是**套壳 zip**，里面还有一层）
   - OpenNI Android `https://dl.orbbec3d.com/dist/openni2/v2.3.0.85/Orbbec_OpenNI_v2.3.0.85_android_release.zip`
+
+**这份 SDK 是经典 OpenNI 2.x API，符号名与网上常见的 2.2+ 教程不同（2026-12-03 踩过）**：
+- 取帧用 `oniStreamReadFrame(stream, OniFrame**)` + `oniFrameRelease(frame)`，**没有** `oniStreamGetFrame`
+- 建流用 `oniDeviceCreateStream(dev, sensorType, OniStreamHandle*)`，**没有** `oniSensorInfoGetStream`
+- 设模式用 `oniStreamSetProperty(stream, 3 /*VIDEO_MODE*/, &mode, sizeof(mode))`，**没有** `oniStreamSetVideoMode`
+- `OniSensorType` 是 **IR=1 / COLOR=2 / DEPTH=3**；传 1 会拿到 IR 帧（像素格式 203 GRAY16），数值像亮度、FOV 读成 0
+- `ONI_STREAM_PROPERTY_HORIZONTAL_FOV=1`、`VERTICAL_FOV=2`、`VIDEO_MODE=3`（不是 4/5）
+- 驱动默认开 VERBOSE 日志会刷屏，`oniInitialize` 后调 `oniSetLogMinSeverity(3)` 静音
+
+**实测内参（2026-12-03，640×480，1 mm 深度）**：`HFOV=57.95°`、`VFOV=45.11°`、`fx=577.90`、`fy=577.94`、`cx=319.5`、`cy=239.5`（按 `f=(w/2)/tan(fov/2)`，回投误差 0.0000 px）。彩色是独立 UVC，OpenCV `VideoCapture(0, CAP_DSHOW)` 直接可取，两者不同源、有基线，要做 RGB-D 融合必须另标外参。
+
+### 量程与近距盲区（2026-12-03 实测，影响任务 F 的相机安装位置）
+
+- 官方量程 **0.6–8 m**，精度 ±1–3 mm @ 1 m（规格书 V1.2 与官网一致）。
+- **30 cm 处整帧 0 有效像素**：连续 20 帧一个点都取不到；同一面墙挪到 60 cm 就有 60.9% 有效。相机本身正常（IR 帧可出图、设备枚举 `PID=0x060F` 正常），是结构光在近距解不出图案。
+- 因此**不能把相机装在机械臂末端做近距离测量** —— 臂要抓的工件多在 0.3–0.5 m，正好落在盲区。相机应固定在侧面或斜上方、离目标 ≥0.6 m；或在测量前把臂伸出去，让目标进入量程。
+
+### 偏差实测（2026-12-03，单点，固定前先看这条）
+
+| 项 | 值 |
+|---|---|
+| 真值（尺量，从前壳算） | 600 mm |
+| 中心 ROI 30 帧中位 | **608.7 mm** |
+| 跨帧标准差 | 0.44 mm（范围 608–609） |
+| 帧内有效值 p1/p50/p99 | 597 / 610 / 614 mm |
+| 偏差 | **+8.7 mm（+1.46%）** |
+
+**这个偏差不能直接当成比例误差**：其中包含「前壳到深度传感器光心」的固定结构偏移（外壳深 40 mm，传感器在内部）。单点无法把固定偏移和比例误差分开，必须再测一个距离（1 m）：若偏差仍约 +9 mm 则是固定偏移，若约 +14.6 mm 则是 1.46% 比例误差。**在补齐第二点之前，不要把这个数写进精度结论。**
+
+### 两个观察坑
+
+- **伪彩图会骗人**：按 p5–p95 拉伸时，平墙的 604–613 mm 会被铺满整条彩虹，看着像"中间有大块近物"。判断结构要看固定量程灰度图或直接看有效值分位，别信默认拉伸的伪彩。
+- **手持数据不能进误差表**：1 cm 手抖在 0.6 m 处就是 1.7% 误差。2026-12-03 手持录制时同"位置"读数从 469 跳到 609 mm，全是位移，不是传感器噪声（同位置跨帧 σ 只有 0.44 mm）。标定必须用固定支架。
 
 ## 三、Android 端
 
