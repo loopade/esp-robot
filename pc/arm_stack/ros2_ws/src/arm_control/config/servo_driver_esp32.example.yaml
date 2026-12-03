@@ -10,6 +10,13 @@
     esp32_udp_port: 8888
     esp32_udp_bind_address: "0.0.0.0"
     esp32_udp_bind_port: 8889
+    # 收到第一条目标时自动补发 enable（固件上电静默，未使能的目标一律拒绝）。
+    auto_enable: true
+    # 固件 400 ms 收不到新目标就原地冻结，按此间隔续发保证轨迹走完。
+    goal_resend_interval_sec: 0.1
+    # 遥测报 output_enabled=false（设备重启或 enable 丢包）时补发的最小间隔。
+    enable_retry_interval_sec: 2.0
+    stop_topic: "/arm/stop"
     joint_names:
       - joint_1
       - joint_2
@@ -33,7 +40,9 @@
     gripper_servo_model: "MG90S"
     power_supply: "6V 5A"
     home_position_deg: [0.0, 0.0, 0.0, 0.0, 0.0]
-    direction_signs: [-1, -1, 1, 1, 1]
+    # 实车极性由固件统一适配（arm/src/arm.rs::ARM_CONFIG 全 +1），ROS 侧与 URDF
+    # 同向，这里不能再取反。该字段只在 local 模式生效。
+    direction_signs: [1, 1, 1, 1, 1]
     angle_offsets_deg: [90.0, 90.0, 90.0, 90.0, 90.0]
     min_angle_deg: [-90.0, -90.0, -90.0, -90.0, -90.0]
     max_angle_deg: [90.0, 90.0, 90.0, 90.0, 90.0]
