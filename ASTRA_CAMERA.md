@@ -14,10 +14,23 @@
 
 实测验证：Astra Pro 的 RGB **硬件层存在且可用**——用 OpenNI COLOR 流（RGB888 640×480@30）成功取帧，实拍蓝色手册颜色还原正常。Pro 的彩色流必须走 OpenNI，成不了系统摄像头。
 
+### Astra Plus 与 Astra Pro Plus：VID/PID 相同，只能靠固件版本区分（2026-12-04 项目主人提供）
+
+这两款的芯片 ID 完全一样，都是 `0x2bc50601`，**用 VID/PID 分不出 Plus 和 Pro Plus**。唯一区别是固件修订号：
+
+| 型号 | Firmware | Chip | 其余字段（两者完全相同） |
+|---|---|---|---|
+| Astra **Plus** | `V5.8.22-RD2403` | `0x2bc50601` | SDK `Standard 2.3.0 (Build 86-beta6)`；FPGA `0xffff`；System `0xc`；FWBaseLine `V5.8`；Board `Unknown`；ChipType `MX6000` |
+| Astra **Pro Plus** | `V5.8.22-RD2510` | `0x2bc50601` | 同上 |
+
+**判定方法**：`PS1080Console.exe` 输出里的 `Firmware:` 行，看 `-RDxxxx` 后缀 —— **RD2403 = Plus，RD2510 = Pro Plus**。FPGA / System / FWBaseLine / ChipType 这四项两机一致，不能拿来区分。
+
+本机 `060F` 的型号已确认：2026-12-04 用 OrbbecSDK v1.10.37 打开该设备后，日志读到固件修订号 `RD2510`，对应 Astra Pro Plus。`PS1080Console` 之前只显示 `FW=5.8.22 (14)`，未显示 RD 后缀。
+
 ## 二、PC 端（Windows）
 
 - 深度驱动：Orbbec 官方 `SensorDriver_V4.3.0.22`（obdrv4），安装后设备显示 "ORBBEC Depth Sensor"，状态 OK。
-- **新版 OrbbecViewer（OrbbecSDK v2）不支持 Astra 系列**，必须用 OpenNI SDK 的 NiViewer。
+- **OrbbecSDK v2 不支持这台 Astra Pro Plus**。项目目标是直接用 OrbbecSDK v1 取流。下文保留 NiViewer 和 OpenNI2 的历史验证记录。
 - 依赖：VC++ 2013 x64 运行库（MSVCR120.dll），已安装。
 - RGB 抓帧脚本：`capture.py`（Python ctypes 直调 OpenNI2.dll），可直接复用到机器人项目。
 
@@ -42,6 +55,45 @@
 - 驱动默认开 VERBOSE 日志会刷屏，`oniInitialize` 后调 `oniSetLogMinSeverity(3)` 静音
 
 **实测内参（2026-12-03，640×480，1 mm 深度）**：`HFOV=57.95°`、`VFOV=45.11°`、`fx=577.90`、`fy=577.94`、`cx=319.5`、`cy=239.5`（按 `f=(w/2)/tan(fov/2)`，回投误差 0.0000 px）。彩色是独立 UVC，OpenCV `VideoCapture(0, CAP_DSHOW)` 直接可取，两者不同源、有基线，要做 RGB-D 融合必须另标外参。
+
+### OrbbecSDK v1.10.37 深度取帧：已打通（2026-12-04）
+
+**结论：驱动保持官方 `obdrv4` 4.3.0.22 不动，不换 WinUSB、不装 Zadig。** SDK v1 自带 OpenNI USB 后端（`ob_usb.dll` 里导出 `libusb_get_interface_path` / `libusb_get_windows_path`），它本来就是通过私有接口访问 `obdrv4` 设备的；真正的问题是**路径解析**，与驱动归属无关。
+
+现象：原版 `HelloOrbbec.exe` 报 0 台，日志 `Found a usb port without interface url! drop it!`。根因有两处：
+
+1. **枚举阶段**：SDK 拿到 060F 复合设备的父节点后，用 `libusb_get_interface_path()` 取子接口路径，对 `obdrv4` 的 `MI_00` 返回 NULL，于是该端口被判为“没有 interface url”丢弃。
+2. **打开阶段**：补齐路径后能枚举到 1 台，但 `ob_device_list_get_device()` 仍报 `Open device by path failed, ret-1`。原因是 SDK 拿**父设备路径**（`...PID_060F#6&21F3052F&0&1#{A5DCBF10-…}`）和**MI_00 接口路径**（`...&MI_00#7&351a732&0&0000#{c3b5f022-…}`）做字符串比较，两者永远不等。
+
+最小修复（只在测试进程内生效，不改驱动/注册表/系统文件）：
+
+| 拦截点 | 处理 |
+|---|---|
+| `libusb_get_interface_path`（`OrbbecSDK.dll` 的 IAT） | 原函数返回 NULL 且设备为 `PID_060F` 时，返回 SetupAPI 查到的真实 `MI_00` 路径 |
+| `libusb_get_windows_path`（同上） | 同一台 060F 的**父设备**路径，也返回上面那条 `MI_00` 路径 |
+
+第二处是关键：**让父路径和子接口路径报成同一条**，SDK 内部的父子比较自然成立，因此**不需要去 hook `strcmp`/`_stricmp`**（试过，容易在 SDK 高频调用时崩 0xc000001d）。
+
+实测结果（`fix_enum.py` / `read_depth.py`，复用 `.workbuddy/tmp/obsdk-v1/`）：
+
+- 设备枚举 1 台，`Astra Pro Plus, PID=0x060F`，`uid=7351a73200000`，打开成功，固件 `RD2510`；
+- Pipeline 深度流 `OB_SENSOR_DEPTH=3`、640×480@30、请求 `OB_FORMAT_Y11`，实际下发 **`OB_FORMAT_Y16`（format=8）**，每帧 `614400` 字节 = 640×480×2，单位 mm；
+- 30 帧用 1.10 s（27.2 fps），30 帧全非零、30 个时间戳互不相同；同一场景中心 5×5 ≈ 694–709 mm，与 OpenNI 读数一致。
+
+**出厂标定（SDK 直接读出，640×480）**
+
+| | fx | fy | cx | cy |
+|---|---|---|---|---|
+| 深度 | 577.902 | 577.902 | 316.67 | 237.08 |
+| 彩色 | 544.305 | 544.305 | 313.96 | 235.45 |
+
+- 深度畸变：`k1=-0.08015 k2=0.23432 p1=-0.00089 p2=0.00118 k3=-0.18855`
+- 彩色畸变：`k1=0.10348 k2=-0.13637 p1=-0.00065 p2=0.00180 k3=-0.07949`
+- D2C 平移（mm）：`-25.298, -0.254, -0.982`
+
+深度 fx/fy 与第二节按 FOV 反推的 577.90 完全吻合，可以互为交叉验证；cx/cy 以出厂值（316.67 / 237.08）为准，之前用图像中心 319.5 / 239.5 是近似的。**有了出厂标定就不再需要棋盘格标内参**，只剩手眼外参要标。
+
+⚠️ 该修复尚未落到“能双击运行的成品”：`fix_enum.py` / `read_depth.py` 是 Python + ctypes 的验证程序，两处拦截靠进程内 IAT patch 实现。要做成 C++ 集成，等价做法是在 SDK 枚举与打开路径处把 `obdrv4` 的 `MI_00` 接口与父设备关联成同一路径，其余交给原版 SDK。
 
 ### 本机插着两台 Orbbec，必须按 PID 选（2026-12-04 踩过）
 
@@ -81,6 +133,30 @@
 
 - **伪彩图会骗人**：按 p5–p95 拉伸时，平墙的 604–613 mm 会被铺满整条彩虹，看着像"中间有大块近物"。判断结构要看固定量程灰度图或直接看有效值分位，别信默认拉伸的伪彩。
 - **手持数据不能进误差表**：1 cm 手抖在 0.6 m 处就是 1.7% 误差。2026-12-03 手持录制时同"位置"读数从 469 跳到 609 mm，全是位移，不是传感器噪声（同位置跨帧 σ 只有 0.44 mm）。标定必须用固定支架。
+
+### 标定参数已落位，并收成可复用的采集入口（2026-12-04 晚）
+
+出厂标定不再只躺在临时脚本的输出里：
+
+| 位置 | 内容 |
+|---|---|
+| `pc/calibration/astra_pro_plus_060F.json` | 标定参数本体，`calibration_id = astra_pro_plus_060F`，带固件 `RD2510`、uid、读出日期与顺序声明。F/G/N 的误差表都要引用这个 ID |
+| `tools/astra/camera.py` | 打开设备（含两处 IAT patch）、读标定、连续取深度帧、`depth_to_xyz` 反投 |
+| `tools/astra/capture.py` | 命令行采集：`python tools/astra/capture.py --frames 30 --out x.npz [--png x.png]` |
+| `tools/astra/size_check.py` | 靶标尺寸精度验证（任务 F 第一层） |
+| SDK 精简包 | 已从 `.workbuddy/tmp` 复制到 `A:/工具/astra/OrbbecSDK_v1.10.37_min`（13 MB，厂商二进制不入 git，可用 `ORBBEC_SDK_DIR` 覆盖） |
+
+实测（2026-12-04 23:26）：15 帧 32.1 fps、帧号步长全为 1、中位 713 mm、有效像素 79.7%。
+
+⚠️ **畸变参数的顺序是个坑**：SDK 给的是 8 元组 `[k1,k2,k3,k4,k5,k6,p1,p2]`，OpenCV 收的是 `[k1,k2,p1,p2,k3]`。直接按原顺序塞给 `cv2.undistort` 会把 `k3=-0.1885` 当成 `p1`，畸变反而被改坏。转换统一走 `camera.py:opencv_distortion()`。
+
+⚠️ **patch 是进程级的**：同一个进程只能服务一种 PID。本机同时插着 `0401` 和 `060F`，跨 PID 复用会拿到错的接口路径，`camera.py` 直接报错而不是悄悄跑。
+
+**待做（按依赖顺序）**：
+
+1. **A4 靶标尺寸验证**（不需要装机、不需要手机）：纸摆正、约 70 cm、固定支架，`size_check.py --roi` 算三维边长比真值。要测中心与视场四角各一次——若边缘尺寸系统性偏大，说明深度图并非已做畸变校正，反投必须补畸变模型。这一步同时回答「能不能用它量工件尺寸」。
+2. **RGB-D 配准验证**：把深度投到彩色图上，看同一物体的边缘是否对齐（用 D2C 外参，可先离线算，不必开对齐模式）。G 的指物叠加绕不过去。
+3. **手眼外参**：等相机固定到车身（当前状态：**未装机**），用独立实物点标 `T_base_camera`。
 
 ## 三、Android 端
 

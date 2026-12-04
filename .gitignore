@@ -23,5 +23,8 @@ pc/arm_stack/ros2_ws/src/arm_description/
 **/__pycache__/
 *.pyc
 
+# OrbbecSDK 在进程工作目录写 ./Log/，采集脚本从仓库根跑就会落在这里
+Log/
+
 # 本机工作区数据（记忆、一次性脚本与运行报告），不入库
 .workbuddy/
