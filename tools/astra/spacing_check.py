@@ -23,10 +23,15 @@ ISO 216 对 150~600 mm 档的裁切公差是 ±2.0 mm，A4 的 210×297 正落�
 ------------
 靶标由 tools/astra/fixture/make_target.py 生成 STL，打印后**必须用卡尺实测**：
 外距 L_out（两凸台外侧，外卡爪）、内距 L_in（内侧，内卡爪）、直径 D。
-中心距两条独立路径互相校验：
-    c1 = L_out − D            （外距法，外卡爪精度最好）
-    c2 = (L_out + L_in) / 2   （不依赖"两凸台等径"以外的任何假设）
-两者相差 >0.2 mm 就是某处量错了，不要拿任何一个去比。
+中心距两条路径互相校验：
+    c1 = L_out − D            （要求 D 恰好等于两凸台的平均直径）
+    c2 = (L_out + L_in) / 2
+c2 是**几何恒等式**：L_out = C + (D1+D2)/2、L_in = C − (D1+D2)/2，相加即得
+2C，与两凸台是否等径无关。c1 只在 D = (D1+D2)/2 时成立，而卡尺只量了一个
+凸台。所以同时给了 --outer 与 --inner 时真值取 c2，c1 降为交叉校验；
+两者相差 >0.2 mm 就是某处量错了（或两凸台直径不等），先不要比误差。
+实测例（2026-12-05，名义 100）：c2 = 99.95、c1 = 100.00，差 0.05 mm —— 说明
+所量凸台比两凸台平均直径小 0.05 mm，不是量错。
 
 坐标约定
 --------
@@ -179,9 +184,12 @@ def main() -> int:
     px_dist = float(abs(posts[0]["u"] - posts[1]["u"]))
 
     if args.truth:
-        truth, src = args.truth, "命令行 --truth"
+        truth, src, alt = args.truth, "命令行 --truth", None
+    elif args.inner:
+        truth, src = (args.outer + args.inner) / 2.0, "(外距+内距)/2"
+        alt = (args.outer - args.bar, "外距−直径")
     else:
-        truth, src = args.outer - args.bar, "外距−直径"
+        truth, src, alt = args.outer - args.bar, "外距−直径", None
     err = dist - truth
     rel = err / truth * 100.0
 
@@ -195,11 +203,10 @@ def main() -> int:
     print(f"\n像素间距 {px_dist:.1f} px   三维中心距 {dist:.2f} mm")
     print(f"卡尺真值 {truth:.2f} mm（{src}）  误差 {err:+.2f} mm（{rel:+.2f}%）")
 
-    if args.inner and not args.truth:
-        c2 = (args.outer + args.inner) / 2.0
-        gap = abs(c2 - truth)
-        print(f"交叉校验 (外距+内距)/2 = {c2:.2f} mm，与外距法差 {gap:.2f} mm"
-              + ("  ← 偏大，某处量错了，先别看误差" if gap > 0.2 else ""))
+    if alt is not None:
+        gap = abs(alt[0] - truth)
+        print(f"交叉校验 {alt[1]} = {alt[0]:.2f} mm，与真值差 {gap:.2f} mm"
+              + ("  ← >0.2 mm，某处量错了，先别看误差" if gap > 0.2 else "  正常"))
 
     bad = [(n, dm, dm - args.bar) for n, (dm, _) in zip(("左", "右"), stats)
            if abs(dm - args.bar) > 2.0]
