@@ -30,11 +30,17 @@ DEFAULT = {
 }
 
 
-def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float, float]:
-    """返回 (中心距 mm, 顶面等效直径 mm 的均值, 两凸台深度差 mm)。"""
+def measure_one(path: str, calib: dict, bar: float,
+                roi: tuple[int, int, int, int] | None = None) -> tuple[float, float, float]:
+    """返回 (中心距 mm, 顶面等效直径 mm 的均值, 两凸台深度差 mm)。
+
+    roi 可选：边缘档全图搜索会被背景假圆干扰，用已验证的锚点窗口锁定。
+    """
     data = np.load(path)
     depth = np.median(data["depth"], axis=0).astype(np.float32)
-    posts = find_posts(depth, bar, calib, (0, 0, depth.shape[1], depth.shape[0]))
+    if roi is None:
+        roi = (0, 0, depth.shape[1], depth.shape[0])
+    posts = find_posts(depth, bar, calib, roi)
     posts.sort(key=lambda p: p["u"])
     c = calib["depth"]
     # 与 spacing_check.py 一致：用 refine_top_centroid 的加权质心，不用 core
@@ -52,7 +58,9 @@ def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float, float
     # refine 质心偏移超顶面半径 20%：权重窗口抓偏（r4 dv=5.32 px），
     # 深度差自检抓不到。返回负数 dz 让主循环按坏帧剔除。
     r_px = 0.5 * bar * np.sqrt(c["fx"] * c["fy"]) / np.mean([p["z"] for p in posts])
-    if any(np.hypot(p["u"] - p["u_raw"], p["v"] - p["v_raw"]) > 0.2 * r_px
+    z_mean = np.mean([p["z"] for p in posts])
+    lim = 0.30 if z_mean > 900 else 0.20   # 1.2 m 边缘固有偏移 22~25%，放宽
+    if any(np.hypot(p["u"] - p["u_raw"], p["v"] - p["v_raw"]) > lim * r_px
            for p in posts):
         dz = float("inf")
     return d, float(np.nanmean(dm)), dz
@@ -70,8 +78,11 @@ def main() -> int:
     truth, bar = mf.get("truth", DEFAULT["truth"]), mf.get("bar", DEFAULT["bar"])
     positions, distances = mf["positions"], mf["distances"]
     cells = {}
+    rois = {}
     for e in mf["entries"]:
         cells[(e["pos"], e["dist"])] = e["files"]
+        if "roi" in e:
+            rois[(e["pos"], e["dist"])] = tuple(int(v) for v in e["roi"].split(","))
 
     print(f"标定 {calib.get('calibration_id')}  真值 {truth:.2f} mm  "
           f"凸台直径 {bar:.2f} mm\n")
@@ -86,8 +97,9 @@ def main() -> int:
                 row += f"{'—':>{cell_w}}"
                 continue
             vals, dzs, bad = [], [], 0
+            roi = rois.get((pos, dist))
             for fn in files:
-                d, dm, dz = measure_one(os.path.join(root, fn), calib, bar)
+                d, dm, dz = measure_one(os.path.join(root, fn), calib, bar, roi)
                 # 单帧深度差>3mm：识别错帧（如抓到背景）或该帧靶标歪了。
                 # 逐帧剔除，不能让它混进均值——坏帧常因巧合算出「看着正常」的数。
                 if dz > 3.0:

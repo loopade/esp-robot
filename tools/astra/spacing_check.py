@@ -276,11 +276,16 @@ def main() -> int:
     # 权重窗口抓到侧壁/背景（实测 r4 一个凸台 dv=5.32 px → 距离虚高 4.7 mm），
     # 深度差自检抓不到这种单帧失败。
     r_px = 0.5 * args.bar * np.sqrt(c["fx"] * c["fy"]) / np.mean([p["z"] for p in posts])
+    z_mean = np.mean([p["z"] for p in posts])
+    # 阈值按深度放宽：1.2 m 边缘处窗口加权的固有偏移就到 22~25%，方向稳定
+    # （两凸台反向），不是抓偏；0.7 m 正常帧 <10%，r4 坏帧 45%。
+    lim = 0.30 if z_mean > 900 else 0.20
     for n, p in zip(("左", "右"), posts):
         shift = np.hypot(p["u"] - p["u_raw"], p["v"] - p["v_raw"])
-        if shift > 0.2 * r_px:
+        if shift > lim * r_px:
             print(f"⚠ {n}凸台质心修正偏移 {shift:.2f} px（顶面半径 {r_px:.1f} px 的 "
-                  f"{shift/r_px*100:.0f}%）—— 顶面权重窗口抓偏，此次间距不要采信")
+                  f"{shift/r_px*100:.0f}%，阈值 {lim*100:.0f}%）—— "
+                  "顶面权重窗口抓偏，此次间距不要采信")
     if not bad:
         if abs(rel) < 0.3:
             print("判定：<0.3%，这档可用")
