@@ -61,6 +61,10 @@ MIN_AREA = 40        # 0.7 m 处 Ø30 约 480 px，2.0 m 处约 59 px
 STEP_MM = 3.0        # 沿深度扫描的步长；必须小于凸台高度的一半
 SCAN_SPAN = 150.0    # 最多在最近端往深处扫多远
 MAX_ELLIPT = 2.0     # 长短轴比上限，超过就不是圆（长条/门框/整片板面）
+MIN_Z = 300.0        # 扫描下限。不能从「全图最浅」起：地板等近处大平面会占掉分位数
+MAX_Z = 3000.0       # 扫描上限，2 m 档留余量
+# 扫描起点固定的代价：3 mm 步长在不同深度上切到顶面边缘的相位不同，质心有
+# 0.3~0.6 mm 的抖动（合成数据实测）。这是算法的噪声地板，不是靶标或相机的问题。
 
 
 def shape_stats(mask: np.ndarray, z: float, fx: float, fy: float):
@@ -80,7 +84,12 @@ def shape_stats(mask: np.ndarray, z: float, fx: float, fy: float):
 
 
 def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
-    """沿深度扫描找两个凸台顶面。第二块用自适应深度，斜看时两凸台可差几十毫米。"""
+    """沿深度扫描找两个凸台顶面。第二块用自适应深度，斜看时两凸台可差几十毫米。
+
+    扫描范围必须覆盖全量程，不能从「画面最浅处」起：实测中地板被 SDK 报成
+    367 mm 且占了 72% 有效像素，0.05% 分位就落在地板上，714/717 mm 的凸台
+    被整体跳过。筛选靠的是「直径≈卡尺值 + 圆度≈1 + 面积上限」，不是「最近」。
+    """
     x0, y0, x1, y1 = roi
     sub = depth[y0:y1, x0:x1]
     valid = sub > 0
@@ -93,11 +102,9 @@ def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
         rem = valid & (used == 0)
         if rem.sum() < MIN_AREA:
             break
-        vals = sub[rem]
-        z_lo = float(np.percentile(vals, 0.05))
-        z_stop = min(float(np.percentile(vals, 20)), z_lo + SCAN_SPAN)
         block = None
-        z = z_lo
+        z_stop = min(float(np.max(sub[rem])), MAX_Z)
+        z = MIN_Z
         while z <= z_stop:
             d_px = bar * z / f
             max_area = 3.0 * np.pi * (d_px / 2.0) ** 2 + 150.0
@@ -208,10 +215,13 @@ def main() -> int:
         print(f"交叉校验 {alt[1]} = {alt[0]:.2f} mm，与真值差 {gap:.2f} mm"
               + ("  ← >0.2 mm，某处量错了，先别看误差" if gap > 0.2 else "  正常"))
 
-    bad = [(n, dm, dm - args.bar) for n, (dm, _) in zip(("左", "右"), stats)
-           if abs(dm - args.bar) > 2.0]
-    for n, dm, d_err in bad:
-        print(f"⚠ {n}凸台等效直径 {dm:.1f} mm 与卡尺 {args.bar:.1f} 差 {d_err:+.1f} mm —— "
+    # 直径只作参考，不作严格判据：深度边缘混合是双向的（正对时外扩、斜放时内缩），
+    # 实测同一帧两种阈值能差 8 mm。致命错认（抓到整片板面）在 find_posts 的
+    # max_area 阶段已被挡掉；这里只拦量级错误。
+    bad = [(n, dm) for n, (dm, _) in zip(("左", "右"), stats)
+           if not (0.5 * args.bar < dm < 2.0 * args.bar)]
+    for n, dm in bad:
+        print(f"⚠ {n}凸台等效直径 {dm:.1f} mm，与卡尺 {args.bar:.1f} 不是同一量级 —— "
               "顶面识别不干净，此次间距不要采信")
     if not bad:
         if abs(rel) < 0.3:
