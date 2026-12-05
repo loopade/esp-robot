@@ -87,7 +87,7 @@
 
 PCA9685 地址 `0x40`，I²C 为 GPIO21/SDA、GPIO22/SCL、100 kHz。`joint_goal.position` 在 JSON/HTTP 里是**弧度**，固件按数组顺序转度，不按 `name` 重排，也不采用来包 `seq`。`speed_scale` 范围 0.1–3.0。`current_deg` 是轨迹估计值，不是轴角传感器读数。
 
-NVS 命名空间 `arm_pose` 保存 `startup`（5 个 f32 度）和 `joint_limits`（5 组 min/max f32 度）。`[待采集]` 实体零位照片、各轴正方向、线序照片、断电后机械位置。
+NVS 命名空间 `arm_pose` 保存 `startup`（5 个 f32 度）和 `joint_limits`（5 组 min/max f32 度）。`startup` 既可由 `set_startup_pose` 显式写入，也会在机械臂静止 60 s 后由固件自动写入（见 `STOP_BEHAVIOR.md` 第 3 节）。`[待采集]` 实体零位照片、各轴正方向、线序照片、断电后机械位置。
 
 ## 6. HTTP 与遥测样例（来自源码）
 

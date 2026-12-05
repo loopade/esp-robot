@@ -31,6 +31,16 @@ const PCA9685_ADDRESS: u8 = 0x40;
 /// 机械臂停在原地保持力矩，而不是把剩余轨迹盲走完。
 const GOAL_TIMEOUT: Duration = Duration::from_millis(400);
 
+/// 静止多久之后把当前姿态自动记成下次上电姿态。
+///
+/// 舵机是开环的（PCA9685 只发脉冲，没有位置反馈），所以「静止」只能由固件
+/// 自己判断：输出已使能、没有在途轨迹、且这么久没有产生过位移。断电重启后
+/// 收到 `enable` 就会把这个姿态写进舵机。
+const AUTO_SAVE_IDLE: Duration = Duration::from_secs(60);
+
+/// 姿态变化小于这个量就不重写 NVS，避免同一块 flash 被反复擦写。
+const AUTO_SAVE_EPSILON_DEG: f32 = 0.5;
+
 #[derive(Default, Clone, Copy)]
 struct Events {
     goal: bool,
@@ -163,16 +173,9 @@ fn handle_command(
     if text.contains("\"type\":\"set_startup_pose\"") {
         if let Some(radians) = extract_positions(text) {
             let values = radians.map(f32::to_degrees);
-            let mut bytes = [0_u8; JOINT_COUNT * 4];
-            for (index, value) in values.iter().enumerate() {
-                bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            if store_startup_pose(nvs, state, values) {
+                log::info!("saved startup arm pose: {:?}", values);
             }
-            if let Err(error) = nvs.set_blob("startup", &bytes) {
-                log::error!("failed to save startup pose: {error}");
-                return Events::default();
-            }
-            state.set_startup_pose(values);
-            log::info!("saved startup arm pose: {:?}", values);
         }
         return Events::default();
     }
@@ -241,6 +244,24 @@ fn handle_command(
     }
 }
 
+/// 把一份姿态写进 NVS 并同步到内存里的记忆姿态。
+fn store_startup_pose(
+    nvs: &mut EspNvs<esp_idf_svc::nvs::NvsDefault>,
+    state: &mut SharedArmState,
+    pose_deg: [f32; JOINT_COUNT],
+) -> bool {
+    let mut bytes = [0_u8; JOINT_COUNT * 4];
+    for (index, value) in pose_deg.iter().enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    if let Err(error) = nvs.set_blob("startup", &bytes) {
+        log::error!("failed to save startup pose: {error}");
+        return false;
+    }
+    state.set_startup_pose(pose_deg);
+    true
+}
+
 fn extract_positions(text: &str) -> Option<[f32; JOINT_COUNT]> {
     let start = text.find("\"position\":[")? + 12;
     let rest = &text[start..];
@@ -301,6 +322,10 @@ async fn control_loop(
     let mut last_telemetry = Instant::now();
     let mut last_discovery = Instant::now();
     let mut last_goal: Option<Instant> = None;
+    // 最近一次实际产生位移的时刻；自动记忆的 60 s 从这里开始算。
+    let mut last_motion = Instant::now();
+    // 只有在接受过目标之后才允许自动记忆：上电刚 enable 的那一帧不算新姿态。
+    let mut auto_save_armed = false;
     let telemetry_multicast: SocketAddr = TELEMETRY_MULTICAST
         .parse()
         .expect("valid telemetry multicast address");
@@ -313,6 +338,8 @@ async fn control_loop(
         if events.release {
             let cancelled = state.release_output();
             last_goal = None;
+            // 松轴后机械臂可能因重力下沉，此时的位置不是操作员想要的姿态。
+            auto_save_armed = false;
             if let Err(error) = pwm.set_all_off() {
                 log::error!("failed to release servo output: {error:?}");
             }
@@ -336,6 +363,7 @@ async fn control_loop(
 
         if events.goal {
             last_goal = Some(Instant::now());
+            auto_save_armed = true;
         }
 
         // 目标超时：取消在途轨迹并原地冻结，继续输出同一角度保持力矩。
@@ -354,8 +382,33 @@ async fn control_loop(
             }
         }
 
-        if state.step() && state.output_enabled() {
-            apply = true;
+        if state.step() {
+            last_motion = cycle_started;
+            if state.output_enabled() {
+                apply = true;
+            }
+        }
+
+        // 静止满 AUTO_SAVE_IDLE 就把当前姿态记成下次上电姿态：断电重启后收到
+        // enable 会回到这个角度。姿态没变就不写 flash，避免反复擦写。
+        if auto_save_armed
+            && state.output_enabled()
+            && state.settled()
+            && last_motion.elapsed() >= AUTO_SAVE_IDLE
+        {
+            auto_save_armed = false;
+            let pose = state.current_deg;
+            if !state.startup_calibrated()
+                || state.pose_differs_from_startup(AUTO_SAVE_EPSILON_DEG)
+            {
+                if store_startup_pose(&mut nvs, &mut state, pose) {
+                    log::info!(
+                        "arm still for {} s; remembered pose as power-on pose: {:?}",
+                        AUTO_SAVE_IDLE.as_secs(),
+                        pose
+                    );
+                }
+            }
         }
 
         let mut telemetry_packet = None;

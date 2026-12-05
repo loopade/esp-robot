@@ -54,8 +54,8 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
   </div>
   <button id="send">发送目标</button><button id="home">回零</button>
   <button id="armStop">机械臂停止</button><button id="armRelease">松轴</button>
-  <button id="saveStartup">保存为上电姿态</button><span id="startupStatus">未标定</span>
-  <p class="status">上电后舵机静默，先点“发送目标”会先使能再发令；使能前请把臂摆到上电姿态附近。停止＝取消在途轨迹并原地保持力矩。</p>
+  <button id="saveStartup">保存为上电姿态</button><span id="startupStatus">未记忆</span>
+  <p class="status">上电后舵机静默，先点“发送目标”会先使能再发令；使能前请把臂摆到上电姿态附近。停止＝取消在途轨迹并原地保持力矩。机械臂静止 60 秒会自动把当前角度记为上电姿态，断电重启后使能即回到该角度。</p>
 </section>
 <section class="card">
   <h2>固件升级</h2>
@@ -245,7 +245,7 @@ async function refresh(){
       const saved=t.startup_calibrated&&Array.isArray(t.startup_deg)&&t.startup_deg.length===5&&t.startup_deg.every((v,i)=>Math.abs(Number(v)-lastStartupRequest.position[i])<0.2);
       $('startupStatus').textContent=saved?'上电姿态已确认保存':'等待 ESP32 确认保存…';
     }else{
-      $('startupStatus').textContent=t.startup_calibrated?'已标定：'+(t.startup_deg||[]).map(v=>Number(v).toFixed(1)+'°').join(', '):'未标定';
+      $('startupStatus').textContent=t.startup_calibrated?'已记忆：'+(t.startup_deg||[]).map(v=>Number(v).toFixed(1)+'°').join(', '):'未记忆';
     }
 
     $('status').textContent=s.online?'设备在线':'等待设备';

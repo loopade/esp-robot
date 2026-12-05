@@ -160,6 +160,23 @@ impl SharedArmState {
         self.startup_calibrated = true;
     }
 
+    /// 是否已经有一份记忆姿态（NVS 里读到过，或本次运行保存过）。
+    pub fn startup_calibrated(&self) -> bool {
+        self.startup_calibrated
+    }
+
+    /// 当前姿态与已记忆的上电姿态是否相差超过 `epsilon_deg`。
+    ///
+    /// 用于自动记忆前判断要不要写 flash：没变就不写，避免反复擦写。
+    pub fn pose_differs_from_startup(&self, epsilon_deg: f32) -> bool {
+        (0..JOINT_COUNT).any(|i| (self.current_deg[i] - self.startup_deg[i]).abs() > epsilon_deg)
+    }
+
+    /// 没有在途轨迹，即机械臂已经停在目标上。
+    pub fn settled(&self) -> bool {
+        self.motion_plan.is_none()
+    }
+
     pub fn set_joint_limits(&mut self, minimum: [f32; JOINT_COUNT], maximum: [f32; JOINT_COUNT]) -> bool {
         if (0..JOINT_COUNT).any(|i| !minimum[i].is_finite() || !maximum[i].is_finite() || minimum[i] >= maximum[i]) { return false; }
         self.min_angle_deg = minimum;

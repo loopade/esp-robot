@@ -33,6 +33,8 @@ UDP 单播到 `<ESP32 IP>:8888`，均为 JSON：
 
 `joint_goal` 本身是心跳：发送端每 100 ms 重发同一目标，固件不重建轨迹（`apply_goal` 对相同目标直接返回）。超过 `GOAL_TIMEOUT` 没有任何被接受的目标，即原地冻结。
 
+**自动记忆上电姿态**：输出已使能、没有在途轨迹、且连续 `AUTO_SAVE_IDLE`（60 s）没有产生过位移时，固件把当前姿态写进 NVS 的 `startup`，作为下次上电姿态。舵机是开环的，所以「静止」只能由固件自己的轨迹状态判断，不是轴角读数。约束：只在接受过目标之后才计时（上电刚 `enable` 的那一帧不算）；`release` 会取消这次计时，因为松轴后的位置可能只是重力下沉；姿态与已记忆值相差不超过 `AUTO_SAVE_EPSILON_DEG`（0.5°）时不写 flash，避免反复擦写。写盘发生在控制循环里，会抬高一次 `max_cycle_ms`。
+
 ## 4. 时序参数
 
 | 参数 | 值 | 位置 |
@@ -42,6 +44,7 @@ UDP 单播到 `<ESP32 IP>:8888`，均为 JSON：
 | PC 网关 deadman | 350 ms 无页面更新即不再置 armed | `pc/control_center/src/main.rs` `DEADMAN` |
 | 机械臂控制周期 | 33 ms | `arm/src/control.rs` |
 | 机械臂目标超时 | 400 ms | `arm/src/control.rs` `GOAL_TIMEOUT` |
+| 机械臂静止自动记忆 | 60 s | `arm/src/control.rs` `AUTO_SAVE_IDLE` |
 | 机械臂遥测 / 发现 | 100 ms / 1 s | 同上 |
 | 网页目标续发 | 100 ms，最长 10 s 或遥测到位即停 | `web/index.html` |
 
