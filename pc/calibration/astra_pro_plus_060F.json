@@ -15,6 +15,7 @@
   },
   "distortion_order": ["k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2"],
   "note": "distortion 按 SDK 原始 8 元组存储，不是 OpenCV 的 [k1,k2,p1,p2,k3]。用 cv2 前必须重排，见 tools/astra/camera.py:opencv_distortion()。D2C 表示 depth 到 color 的刚体变换。",
+  "frame_notes": "深度流出图相对彩色是水平镜像的（2026-12-05 实测：原样/镜像/垂翻/180 四种变换 × 正身/反向两个方向，两帧独立采集，均为「水平镜像 + SDK 正身」得分最高 0.044~0.048，其余 0.027~0.040）。镜像等价于把主点换成 (W-1)-cx，因此必须翻回彩色坐标系再用这套内参；tools/astra/capture.py 落盘时就翻了，npz 里 depth_in_color_frame=true。",
   "depth": {
     "width": 640,
     "height": 480,

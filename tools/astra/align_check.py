@@ -53,6 +53,38 @@ def project_to_color(depth_mm: np.ndarray, calib: dict):
     return u, v, zc, ok
 
 
+def alignment_score(rgb: np.ndarray, depth_mm: np.ndarray, calib: dict) -> float:
+    """深度边缘处的彩色梯度加权均值。对齐越好越大，随机错位约 0.02。
+
+    这是唯一能判方向的指标。覆盖率不行：镜像前后覆盖率几乎一样（49% vs 51%），
+    按覆盖率择优会选到错的那个。
+    """
+    import cv2
+
+    h, w = depth_mm.shape
+    dv = depth_mm.astype(np.float32)
+    dv[dv == 0] = np.nan
+    edge = np.zeros((h, w), np.float32)
+    edge[:, :w - 1] += np.nan_to_num(np.abs(np.diff(dv, axis=1)))
+    edge[:h - 1, :] += np.nan_to_num(np.abs(np.diff(dv, axis=0)))
+    edge = np.clip(edge / 60.0, 0, 1)
+
+    g = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    grad = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0, 3), cv2.Sobel(g, cv2.CV_32F, 0, 1, 3))
+    grad /= grad.max() + 1e-6
+
+    u, v, _, _ = project_to_color(depth_mm, calib)
+    ok = np.isfinite(u) & (edge > 0.15)
+    if ok.sum() < 50:
+        return 0.0
+    uu = np.round(u[ok]).astype(np.int64)
+    vv = np.round(v[ok]).astype(np.int64)
+    inside = (uu >= 0) & (uu < w) & (vv >= 0) & (vv < h)
+    e = edge[ok][inside]
+    s = grad[vv[inside], uu[inside]]
+    return float((s * e).sum() / e.sum())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--npz", required=True)
@@ -88,11 +120,13 @@ def main() -> int:
     color = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_TURBO)
     vis[mask] = (0.35 * vis[mask] + 0.65 * color[mask]).astype(np.uint8)
     cv2.imwrite(args.out, vis)
-    print(f"彩色图深度覆盖 {cover * 100:.1f}%，已写入 {args.out}")
+    score = alignment_score(rgb, depth, calib)
+    print(f"彩色图深度覆盖 {cover * 100:.1f}%，边缘对齐得分 {score:.3f}（对齐好 ≥0.04，错位约 0.02）")
+    print(f"已写入 {args.out}")
     print("检查方式：看物体轮廓在彩色和深度色块上是否在同一处断开。整体偏移几像素说明外参有问题；"
           "只有边缘颜色发虚说明是深度与彩色的分辨率/遮挡差异，正常。")
-    print("注意：覆盖率不能用来判断变换方向（两个方向都差不多），方向已于 2026-12-04 用纸的四边"
-          "投影实测确认——按 SDK 定义（P_color = R·P_depth + t）贴边，反向会整体右移约 25 px。")
+    print("深度已在采集时翻回彩色坐标系。若得分掉到 0.02 附近，先查 npz 里有没有 "
+          "depth_in_color_frame 标志——旧数据是镜像的，需要手动 [:, ::-1]。")
     return 0
 
 

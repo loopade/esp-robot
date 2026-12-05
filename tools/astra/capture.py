@@ -9,6 +9,8 @@ npz 内容：depth (n,H,W) uint16 毫米、index (n,) uint64、timestamp_us (n,)
 
 彩色走的是设备自己的 UVC 通道（PID 050F），与深度不同源、不同时：静态场景无所谓，
 有运动时必须另做时间对齐。
+
+深度落盘前已水平翻回彩色坐标系（流本身是镜像的），npz 里 `depth_in_color_frame` 为真。
 """
 from __future__ import annotations
 
@@ -83,10 +85,14 @@ def main() -> int:
         print("[FAIL] 一帧都没取到")
         return 1
 
-    depth = np.stack([f["depth"] for f in frames])
+    # 深度流出图相对彩色是水平镜像的（2026-12-05 实测，见 ASTRA_CAMERA.md）。
+    # 镜像不只是「看着反了」：它把主点变成 (W-1)-cx，直接反投会让整片点云左右偏
+    # 约 5.7 px，越靠边偏得越多。这里翻一次，落盘的深度就回到彩色/标定坐标系。
+    depth = np.stack([f["depth"] for f in frames])[:, :, ::-1]
     idx = np.array([f["index"] for f in frames], dtype=np.uint64)
     ts = np.array([f["timestamp_us"] for f in frames], dtype=np.uint64)
     payload = {"depth": depth, "index": idx, "timestamp_us": ts,
+               "depth_in_color_frame": True,
                "calibration_id": calib["calibration_id"], "calib_json": json.dumps(calib)}
 
     if args.rgb:

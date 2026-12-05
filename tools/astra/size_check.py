@@ -72,44 +72,94 @@ def find_target(depth: np.ndarray, roi) -> tuple[np.ndarray, float]:
 
 
 def scan_line(profile: np.ndarray, lo: int, hi: int, fg: float):
-    """在一行（列）的 [lo,hi) 里找靶标的两个亚像素边界。"""
+    """在一行（列）的 [lo,hi) 里找靶标的两个亚像素边界，连同边界内侧的深度。
+
+    边界内侧各取 3 px 的中位深度，是因为靶标很少严格正对相机：倾斜 17° 时一行内
+    深度会变化 60~70 mm，用整行中位深度折算会系统性偏短约 3%（210 mm 差 7 mm）。
+    """
     seg = profile[lo:hi].astype(np.float32)
     inside = np.abs(seg - fg) < 40
     idx = np.nonzero(inside)[0]
     if idx.size < 20 or idx[0] <= 1 or idx[-1] >= len(seg) - 2:
         return None                      # 边界落在扫描窗口外，这一行不算
     g = np.abs(np.diff(seg))
-    return lo + subpixel_peak(g, idx[0]), lo + subpixel_peak(g, idx[-1])
+
+    def z_in(i: int, step: int) -> float:
+        """取边界内侧 3 px 的中位深度。step=+1 表示内侧在右边（左边界），-1 反之。"""
+        w = seg[i:i + 3] if step > 0 else seg[max(i - 2, 0):i + 1]
+        w = w[w > 0]
+        return float(np.median(w)) if w.size else fg
+
+    return (lo + subpixel_peak(g, idx[0]), lo + subpixel_peak(g, idx[-1]),
+            z_in(idx[0], +1), z_in(idx[-1], -1))
+
+
+def edge_steps(depth: np.ndarray, mask: np.ndarray, band: int = 8) -> dict:
+    """靶标四条边两侧的深度落差（mm）。落差太小就没有边界可找，量出来的数不可信。
+
+    带子取 8 px 是因为紧贴边界常有 2~3 px 空洞（台阶处的无效像素），太窄会把空洞
+    当成「没有落差」。
+    """
+    x0, y0, x1, y1 = cv2_bounds(mask)
+    H, W = depth.shape
+    out = {}
+    for name, inside, outside in (
+        ("左", depth[y0:y1, x0:x0 + band], depth[y0:y1, max(x0 - band, 0):x0]),
+        ("右", depth[y0:y1, x1 - band:x1], depth[y0:y1, x1:min(x1 + band, W)]),
+        ("上", depth[y0:y0 + band, x0:x1], depth[max(y0 - band, 0):y0, x0:x1]),
+        ("下", depth[y1 - band:y1, x0:x1], depth[y1:min(y1 + band, H), x0:x1]),
+    ):
+        a, b = inside[inside > 0], outside[outside > 0]
+        if a.size < 20 or b.size < 20:
+            out[name] = -1.0             # 两侧有效像素不够，判不出
+        else:
+            out[name] = abs(float(np.median(a)) - float(np.median(b)))
+    return out
+
+
+def cv2_bounds(mask: np.ndarray):
+    ys, xs = np.nonzero(mask)
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
 
 
 def measure(depth: np.ndarray, mask: np.ndarray, calib: dict):
     c = calib["depth"]
-    ys, xs = np.nonzero(mask)
-    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
-    z_fg = float(np.median(depth[mask > 0]))
+    cx, cy, fx, fy = c["cx"], c["cy"], c["fx"], c["fy"]
+    x0, y0, x1, y1 = cv2_bounds(mask)
     pad = 12
     H, W = depth.shape
 
-    def inner_z(profile, a, b):
-        seg = profile[int(np.ceil(a)) + 2:int(np.floor(b)) - 2].astype(np.float32)
+    def fg_of(profile, a, b):
+        seg = profile[a:b]
         seg = seg[seg > 0]
-        return float(np.median(seg)) if seg.size else z_fg
+        return float(np.median(seg)) if seg.size else 0.0
 
     widths, heights = [], []
-    for y in range(y0 + pad, y1 - pad + 1):
-        e = scan_line(depth[y], max(int(x0) - pad, 0), min(int(x1) + pad, W), z_fg)
+    for y in range(y0 + pad, y1 - pad):
+        e = scan_line(depth[y], max(x0 - pad, 0), min(x1 + pad, W), fg_of(depth[y], x0, x1))
         if e:
-            l, r = e
-            widths.append((r - l) * inner_z(depth[y], l, r) / c["fx"])
+            l, r, zl, zr = e
+            widths.append((r - cx) * zr / fx - (l - cx) * zl / fx)
     dT = depth.T
-    for x in range(x0 + pad, x1 - pad + 1):
-        e = scan_line(dT[x], max(int(y0) - pad, 0), min(int(y1) + pad, H), z_fg)
+    for x in range(x0 + pad, x1 - pad):
+        e = scan_line(dT[x], max(y0 - pad, 0), min(y1 + pad, H), fg_of(dT[x], y0, y1))
         if e:
-            t, b = e
-            heights.append((b - t) * inner_z(dT[x], t, b) / c["fy"])
+            t, b, zt, zb = e
+            heights.append((b - cy) * zb / fy - (t - cy) * zt / fy)
 
     if len(widths) < 10 or len(heights) < 10:
-        raise RuntimeError(f"有效扫描太少（宽 {len(widths)} 行 / 高 {len(heights)} 列）")
+        steps = edge_steps(depth, mask)
+        weak = [k for k, v in steps.items() if v < 40]
+        msg = f"有效扫描太少（宽 {len(widths)} 行 / 高 {len(heights)} 列）。"
+        if weak:
+            msg += (f" 四边深度落差 {' '.join(f'{k}{steps[k]:.0f}mm' for k in steps)}，"
+                    f"{'/'.join(weak)}边不足 40 mm —— 靶标与背景几乎共面，深度里没有台阶可找。"
+                    "把纸垫起 3~5 mm 离开背景再测。")
+        raise RuntimeError(msg)
+    return (float(np.median(widths)), float(np.median(heights)),
+            float(np.percentile(widths, 10)), float(np.percentile(widths, 90)),
+            float(np.percentile(heights, 10)), float(np.percentile(heights, 90)),
+            len(widths), len(heights))
     return (float(np.median(widths)), float(np.median(heights)),
             float(np.percentile(widths, 10)), float(np.percentile(widths, 90)),
             float(np.percentile(heights, 10)), float(np.percentile(heights, 90)),
@@ -144,6 +194,9 @@ def main() -> int:
         (0, 0, depth.shape[1], depth.shape[0])
 
     mask, z_fg = find_target(depth, roi)
+    steps = edge_steps(depth, mask)
+    print("四边深度台阶 " + "  ".join(f"{k}{v:.0f}mm" for k, v in steps.items())
+          + "（<40 mm 说明那条边与背景共面，边界可能靠不住）")
     w, h, w10, w90, h10, h90, nw, nh = measure(depth, mask, calib)
     tw, th = (float(t) for t in args.truth.lower().split("x"))
 
