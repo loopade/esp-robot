@@ -284,14 +284,33 @@ def camera_matrix(calib: dict, which: str = "depth") -> np.ndarray:
     return np.array([[c["fx"], 0, c["cx"]], [0, c["fy"], c["cy"]], [0, 0, 1]], dtype=np.float64)
 
 
-def depth_to_xyz(depth_mm: np.ndarray, calib: dict) -> np.ndarray:
-    """深度图（mm, 0 表示无效）→ 相机系点云 (H,W,3)，单位 mm，无效点为 0。"""
+def depth_to_xyz(depth_mm: np.ndarray, calib: dict, undistort: bool = True) -> np.ndarray:
+    """深度图（mm, 0 表示无效）→ 相机系点云 (H,W,3)，单位 mm，无效点为 0。
+
+    默认先去畸变再反投。出厂深度畸变 k1=-0.080、k2=+0.234 不小：画面中心几乎
+    不动（100 mm 竖放差 0.05 mm），但左边缘 u≈75 的两点间距会被压掉 1.4%，
+    这是「横放测出来偏小 2~3%」的主因。过去针孔直投只因靶标恰好摆在中心才碰巧
+    对；任务 F 的四角/三档误差表必须按真实畸变处理，否则误差全归给位置。
+    传 ``undistort=False`` 可退回旧的针孔公式（历史数据对照用）。
+    """
     c = calib["depth"]
-    h, w = depth_mm.shape
-    u, v = np.meshgrid(np.arange(w), np.arange(h))
     z = depth_mm.astype(np.float32)
-    x = (u - c["cx"]) * z / c["fx"]
-    y = (v - c["cy"]) * z / c["fy"]
+    h, w = z.shape
+    if undistort:
+        import cv2
+        u, v = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        pts = np.stack([u.ravel(), v.ravel()], axis=1).astype(np.float64)
+        uv = cv2.undistortPoints(pts.reshape(-1, 1, 2), camera_matrix(calib, "depth"),
+                                 opencv_distortion(calib, "depth"), None,
+                                 camera_matrix(calib, "depth")).reshape(h, w, 2)
+        du = uv[:, :, 0] - c["cx"]
+        dv = uv[:, :, 1] - c["cy"]
+    else:
+        u, v = np.meshgrid(np.arange(w), np.arange(h))
+        du = u - c["cx"]
+        dv = v - c["cy"]
+    x = du * z / c["fx"]
+    y = dv * z / c["fy"]
     xyz = np.stack([x, y, z], axis=-1)
     xyz[z == 0] = 0
     return xyz

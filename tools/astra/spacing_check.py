@@ -83,6 +83,34 @@ def shape_stats(mask: np.ndarray, z: float, fx: float, fy: float):
     return float(d_px * z / np.sqrt(fx * fy)), float(np.sqrt(l1 / l2))
 
 
+def refine_top_centroid(sub: np.ndarray, u0: float, v0: float, z0: float,
+                        bar: float, fx: float, fy: float):
+    """在初始质心周围开固定窗口，用「比底板近多少」做权重重算顶面质心。
+
+    自适应 mask（|z−z_med|<=TOL_CORE）在边缘混合带上会左右不对称：实测横放时
+    右凸台 D_moment 被撑到 35~39 mm（卡尺 29.84），质心跟着偏。固定窗口 + 深度
+    加权让侧壁斜坡只占小权重，且窗口半径由物理直径定，不随阈值相位乱跳。
+    返回 (u, v, z, 窗口有效权重和)。
+    """
+    h, w = sub.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = 0.5 * bar * np.sqrt(fx * fy) / z0      # 顶面物理半径 → 像素
+    r_in, r_out = 0.75 * r, 1.15 * r
+    d2 = (xx - u0) ** 2 + (yy - v0) ** 2
+    win = d2 <= r_out ** 2
+    ring = win & (d2 >= r_in ** 2) & (sub > 0)
+    if ring.sum() < 12:
+        return u0, v0, z0, 0.0
+    bg = float(np.median(sub[ring]))           # 底板附近深度作基准
+    weights = np.clip(bg - sub, 0, None)       # 顶面比底板近 → 权重高
+    weights[(~win) | (sub <= 0)] = 0.0
+    tot = float(weights.sum())
+    if tot <= 0:
+        return u0, v0, z0, 0.0
+    return (float((xx * weights).sum() / tot), float((yy * weights).sum() / tot),
+            float((sub * weights).sum() / tot), tot)
+
+
 def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
     """沿深度扫描找两个凸台顶面。第二块用自适应深度，斜看时两凸台可差几十毫米。
 
@@ -134,12 +162,19 @@ def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
         if core.sum() < 0.35 * block.sum():           # 顶面被切得太多，退回整块
             core = block
         ys, xs = np.nonzero(core)
+        u_raw, v_raw = float(xs.mean()), float(ys.mean())
+        u, v, z, wsum = refine_top_centroid(sub, u_raw, v_raw, z_med,
+                                            bar, c["fx"], c["fy"])
         posts.append({
-            "u": float(xs.mean() + x0),
-            "v": float(ys.mean() + y0),
-            "z": z_med,
+            "u": u + x0,
+            "v": v + y0,
+            "z": z,
+            "u_raw": u_raw + x0,
+            "v_raw": v_raw + y0,
+            "z_raw": z_med,
             "n_block": int(block.sum()),
             "n_core": int(core.sum()),
+            "wsum": wsum,
             "core": core,
             "rms": float(np.std(sub[core])),
         })
