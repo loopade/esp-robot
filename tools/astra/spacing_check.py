@@ -1,0 +1,236 @@
+"""用「双凸台靶标」验证深度尺寸精度（任务 F 第一层）。
+
+与 size_check.py 的分工
+-----------------------
+size_check 量矩形靶标的**外轮廓边长**（找边界，取极值）；本脚本量两个凸台**顶面
+质心的三维间距**（取平均）。为什么后者更稳：边缘取极值时，深度图边缘那一两个
+像素的混合带直接进结果；质心是全局平均，同一圈混合带在两侧对称抵消。
+
+为什么不再用 A4 纸（2026-12-05 定论）
+------------------------------------
+ISO 216 对 150~600 mm 档的裁切公差是 ±2.0 mm，A4 的 210×297 正落在该档，所以
+「纸宽 210」自带 ±0.95% 的不确定度，比要验证的 0.3% 还大。再加上纸每次上支撑
+形状都变，四角测试的前提「同一块物理靶标」不成立。
+
+为什么不用「画面里最近的像素」定位凸台
+------------------------------------
+两个 Ø30 凸台在 0.7 m 处只占 0.33% 的像素，分位到 2% 就落到底板上了，会把整片
+板面当成一个"块"（合数据上就是这样被抓到，直径算出 776 mm）。改成沿深度方向
+以 3 mm 步长扫描，并用卡尺直径反推的**面积上限**排除大平面，用二阶矩长短轴比
+排除长条（门框、桌沿）。
+
+真值从卡尺来
+------------
+靶标由 tools/astra/fixture/make_target.py 生成 STL，打印后**必须用卡尺实测**：
+外距 L_out（两凸台外侧，外卡爪）、内距 L_in（内侧，内卡爪）、直径 D。
+中心距两条独立路径互相校验：
+    c1 = L_out − D            （外距法，外卡爪精度最好）
+    c2 = (L_out + L_in) / 2   （不依赖"两凸台等径"以外的任何假设）
+两者相差 >0.2 mm 就是某处量错了，不要拿任何一个去比。
+
+坐标约定
+--------
+npz 里的深度已由 capture.py 翻回彩色系（depth_in_color_frame）。这里沿用
+size_check 的反投（直接用 calib["depth"] 的主点）。整体镜像对**两点距离**没有
+影响，所以尺寸结论成立；将来要做投影到彩色，才需要另补符号。
+
+用法
+----
+    python tools/astra/spacing_check.py --npz x.npz --outer 130.4 --inner 70.3 \\
+        --bar 30.1 --label 0.7m-左上
+"""
+
+import argparse
+import os
+import sys
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from camera import depth_to_xyz, load_calibration  # noqa: E402
+
+TOL_TOP = 6.0        # 顶面判定：与扫描深度差 6 mm 内（凸台高 12 mm，留一半余量）
+TOL_CORE = 3.5       # 顶面收紧：再按块内中位深度切一圈，去掉侧壁斜坡与边缘混合
+MIN_AREA = 40        # 0.7 m 处 Ø30 约 480 px，2.0 m 处约 59 px
+STEP_MM = 3.0        # 沿深度扫描的步长；必须小于凸台高度的一半
+SCAN_SPAN = 150.0    # 最多在最近端往深处扫多远
+MAX_ELLIPT = 2.0     # 长短轴比上限，超过就不是圆（长条/门框/整片板面）
+
+
+def shape_stats(mask: np.ndarray, z: float, fx: float, fy: float):
+    """顶面像素的二阶中心矩 → (等效直径 mm, 长短轴比)。均匀圆盘 λ = r²/4。"""
+    ys, xs = np.nonzero(mask)
+    if xs.size < 8:
+        return float("nan"), float("inf")
+    u = xs.astype(np.float64) - xs.mean()
+    v = ys.astype(np.float64) - ys.mean()
+    cuu, cvv, cuv = (u * u).mean(), (v * v).mean(), (u * v).mean()
+    mid, rad = (cuu + cvv) / 2.0, np.sqrt(((cuu - cvv) / 2.0) ** 2 + cuv ** 2)
+    l1, l2 = mid + rad, mid - rad
+    if l2 <= 0:
+        return float("nan"), float("inf")
+    d_px = 4.0 * np.sqrt(np.sqrt(l1 * l2))
+    return float(d_px * z / np.sqrt(fx * fy)), float(np.sqrt(l1 / l2))
+
+
+def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
+    """沿深度扫描找两个凸台顶面。第二块用自适应深度，斜看时两凸台可差几十毫米。"""
+    x0, y0, x1, y1 = roi
+    sub = depth[y0:y1, x0:x1]
+    valid = sub > 0
+    c = calib["depth"]
+    f = float(np.sqrt(c["fx"] * c["fy"]))
+    used = np.zeros_like(valid, np.uint8)
+    posts = []
+
+    for _ in range(2):
+        rem = valid & (used == 0)
+        if rem.sum() < MIN_AREA:
+            break
+        vals = sub[rem]
+        z_lo = float(np.percentile(vals, 0.05))
+        z_stop = min(float(np.percentile(vals, 20)), z_lo + SCAN_SPAN)
+        block = None
+        z = z_lo
+        while z <= z_stop:
+            d_px = bar * z / f
+            max_area = 3.0 * np.pi * (d_px / 2.0) ** 2 + 150.0
+            cand = (rem & (np.abs(sub - z) <= TOL_TOP)).astype(np.uint8)
+            cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+            n, lab, stats, _ = cv2.connectedComponentsWithStats(cand, 8)
+            best, best_a = None, 0
+            for i in range(1, n):
+                a = int(stats[i, cv2.CC_STAT_AREA])
+                if not (MIN_AREA <= a <= max_area) or a <= best_a:
+                    continue
+                if shape_stats(lab == i, z, c["fx"], c["fy"])[1] > MAX_ELLIPT:
+                    continue
+                best, best_a = i, a
+            if best is not None:
+                block = lab == best
+                break
+            z += STEP_MM
+        if block is None:
+            break
+
+        z_med = float(np.median(sub[block]))
+        core = block & (np.abs(sub - z_med) <= TOL_CORE)
+        if core.sum() < 0.35 * block.sum():           # 顶面被切得太多，退回整块
+            core = block
+        ys, xs = np.nonzero(core)
+        posts.append({
+            "u": float(xs.mean() + x0),
+            "v": float(ys.mean() + y0),
+            "z": z_med,
+            "n_block": int(block.sum()),
+            "n_core": int(core.sum()),
+            "core": core,
+            "rms": float(np.std(sub[core])),
+        })
+        used = (cv2.dilate(block.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0).astype(np.uint8)
+
+    if len(posts) < 2:
+        raise RuntimeError(
+            f"只找到 {len(posts)} 个凸台顶面。检查：①靶标是否比周围近 40 mm 以上；"
+            f"②两个凸台是否都完整在画面内；③画面里有没有更近的东西（手、书堆前沿）"
+            f"抢占了扫描起点；④--bar 是否填了实测直径（面积上限靠它算）。")
+    return posts
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="双凸台靶标深度尺寸验证")
+    ap.add_argument("--npz", required=True)
+    ap.add_argument("--outer", type=float, required=True, help="外距 mm（卡尺外卡爪实测）")
+    ap.add_argument("--inner", type=float, help="内距 mm（卡尺内卡爪实测，用于交叉校验）")
+    ap.add_argument("--bar", type=float, required=True, help="凸台直径 mm（卡尺实测）")
+    ap.add_argument("--truth", type=float, help="直接给中心距真值，跳过外距/直径推算")
+    ap.add_argument("--label", default="")
+    ap.add_argument("--roi", default="", help="x0,y0,x1,y1，默认全图")
+    ap.add_argument("--png", help="输出标注图")
+    args = ap.parse_args()
+
+    calib = load_calibration()
+    c = calib["depth"]
+
+    data = np.load(args.npz)
+    depth = np.median(data["depth"], axis=0).astype(np.float32)
+    H, W = depth.shape
+    roi = tuple(int(v) for v in args.roi.split(",")) if args.roi else (0, 0, W, H)
+    x0, y0, _, _ = roi
+
+    try:
+        posts = find_posts(depth, args.bar, calib, roi)
+    except RuntimeError as e:
+        print(f"错误：{e}")
+        return 1
+    posts.sort(key=lambda p: p["u"])
+
+    xyz = depth_to_xyz(depth, calib)
+    pts, stats = [], []
+    for p in posts:
+        yy, xx = np.nonzero(p["core"])
+        sel = xyz[yy + y0, xx + x0]
+        sel = sel[sel[:, 2] > 0]
+        pts.append(sel.mean(axis=0))
+        stats.append(shape_stats(p["core"], p["z"], c["fx"], c["fy"]))
+
+    dist = float(np.linalg.norm(pts[0] - pts[1]))
+    px_dist = float(abs(posts[0]["u"] - posts[1]["u"]))
+
+    if args.truth:
+        truth, src = args.truth, "命令行 --truth"
+    else:
+        truth, src = args.outer - args.bar, "外距−直径"
+    err = dist - truth
+    rel = err / truth * 100.0
+
+    print(f"靶标 {args.label or os.path.basename(args.npz)}  "
+          f"深度中位 {np.median(depth[depth > 0]):.0f} mm  有效 {(depth > 0).mean() * 100:.1f}%")
+    print(f"{'':<4}{'质心(u,v)':>16}{'深度':>7}{'顶面px':>8}{'D_moment':>10}{'圆度':>7}{'平面RMS':>9}")
+    for name, p, (dm, ratio) in zip(("左", "右"), posts, stats):
+        print(f"{name:<4}{p['u']:7.1f},{p['v']:6.1f}{p['z']:7.0f}{p['n_core']:8d}"
+              f"{dm:10.1f}{ratio:7.2f}{p['rms']:9.2f}")
+
+    print(f"\n像素间距 {px_dist:.1f} px   三维中心距 {dist:.2f} mm")
+    print(f"卡尺真值 {truth:.2f} mm（{src}）  误差 {err:+.2f} mm（{rel:+.2f}%）")
+
+    if args.inner and not args.truth:
+        c2 = (args.outer + args.inner) / 2.0
+        gap = abs(c2 - truth)
+        print(f"交叉校验 (外距+内距)/2 = {c2:.2f} mm，与外距法差 {gap:.2f} mm"
+              + ("  ← 偏大，某处量错了，先别看误差" if gap > 0.2 else ""))
+
+    bad = [(n, dm, dm - args.bar) for n, (dm, _) in zip(("左", "右"), stats)
+           if abs(dm - args.bar) > 2.0]
+    for n, dm, d_err in bad:
+        print(f"⚠ {n}凸台等效直径 {dm:.1f} mm 与卡尺 {args.bar:.1f} 差 {d_err:+.1f} mm —— "
+              "顶面识别不干净，此次间距不要采信")
+    if not bad:
+        if abs(rel) < 0.3:
+            print("判定：<0.3%，这档可用")
+        elif abs(rel) < 1.0:
+            print("判定：0.3~1%，如实记入误差表（直径与圆度都正常，说明不是识别问题）")
+        else:
+            print("判定：>1%，先怀疑摆位/识别，别当成传感器误差")
+
+    if args.png:
+        d = depth.copy()
+        ok = d > 0
+        lo, hi = np.percentile(d[ok], [5, 95]) if ok.any() else (400, 1500)
+        vis = cv2.applyColorMap((np.clip((d - lo) / max(hi - lo, 1), 0, 1) * 255).astype(np.uint8),
+                                cv2.COLORMAP_TURBO)
+        for p in posts:
+            cv2.drawMarker(vis, (int(round(p["u"])), int(round(p["v"]))),
+                           (255, 255, 255), cv2.MARKER_CROSS, 13, 1)
+        cv2.line(vis, (int(posts[0]["u"]), int(posts[0]["v"])),
+                 (int(posts[1]["u"]), int(posts[1]["v"])), (0, 255, 0), 1)
+        cv2.putText(vis, f"{dist:.1f} vs {truth:.1f} ({rel:+.2f}%)", (8, 22),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.imwrite(args.png, vis)
+        print(f"标注图 {args.png}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
