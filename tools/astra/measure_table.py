@@ -30,8 +30,8 @@ DEFAULT = {
 }
 
 
-def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float]:
-    """返回 (中心距 mm, 顶面等效直径 mm 的均值)。"""
+def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float, float]:
+    """返回 (中心距 mm, 顶面等效直径 mm 的均值, 两凸台深度差 mm)。"""
     data = np.load(path)
     depth = np.median(data["depth"], axis=0).astype(np.float32)
     posts = find_posts(depth, bar, calib, (0, 0, depth.shape[1], depth.shape[0]))
@@ -44,9 +44,10 @@ def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float]:
         sel = sel[sel[:, 2] > 0]
         pts.append(sel.mean(axis=0))
     d = float(np.linalg.norm(pts[0] - pts[1]))
+    dz = abs(float(pts[0][2] - pts[1][2]))
     c = calib["depth"]
     dm = [shape_stats(p["core"], p["z"], c["fx"], c["fy"])[0] for p in posts]
-    return d, float(np.nanmean(dm))
+    return d, float(np.nanmean(dm)), dz
 
 
 def main() -> int:
@@ -75,19 +76,21 @@ def main() -> int:
             if not files:
                 row += f"{'—':>26}"
                 continue
-            vals, dms = [], []
+            vals, dms, dzs = [], [], []
             for fn in files:
-                d, dm = measure_one(os.path.join(root, fn), calib, bar)
+                d, dm, dz = measure_one(os.path.join(root, fn), calib, bar)
                 vals.append(d)
                 dms.append(dm)
+                dzs.append(dz)
             a = np.array(vals)
             mean, sd = a.mean(), a.std(ddof=1) if len(a) > 1 else 0.0
             err = (mean - truth) / truth * 100
-            flag = "!" if np.nanmean(dms) < 0.5 * bar or np.nanmean(dms) > 2 * bar else ""
+            flag = "" if np.nanmean(dzs) <= 3.0 else " SLOPE"
             row += f"{mean:7.2f}±{sd:4.2f} ({err:+.2f}%) n={len(a)}{flag:>10}"
         print(row)
 
-    print("\n标注：— 未采；± 为逐帧标准差；! 顶面等效直径异常，该格不要采信")
+    print("\n标注：— 未采；± 为逐帧标准差；SLOPE 两凸台深度差>3mm（靶标没摆平），"
+          "该格是姿态误差不是传感器误差，须重摆重采")
     return 0
 
 

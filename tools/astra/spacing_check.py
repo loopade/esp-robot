@@ -245,8 +245,12 @@ def main() -> int:
         print(f"{name:<4}{p['u']:7.1f},{p['v']:6.1f}{p['z']:7.0f}{p['n_core']:8d}"
               f"{dm:10.1f}{ratio:7.2f}{p['rms']:9.2f}")
 
+    dz = abs(pts[0][2] - pts[1][2])
     print(f"\n像素间距 {px_dist:.1f} px   三维中心距 {dist:.2f} mm")
     print(f"卡尺真值 {truth:.2f} mm（{src}）  误差 {err:+.2f} mm（{rel:+.2f}%）")
+    if dz > 3.0:
+        print(f"⚠ 两凸台深度差 {dz:.1f} mm（>3）—— 靶标没摆平/斜对相机，"
+              f"三维距离会被姿态污染，这格不要记入传感器误差表，请重新摆正再采")
 
     if alt is not None:
         gap = abs(alt[0] - truth)
