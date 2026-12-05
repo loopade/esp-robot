@@ -60,7 +60,7 @@ TOL_CORE = 3.5       # 顶面收紧：再按块内中位深度切一圈，去掉
 MIN_AREA = 40        # 0.7 m 处 Ø30 约 480 px，2.0 m 处约 59 px
 STEP_MM = 3.0        # 沿深度扫描的步长；必须小于凸台高度的一半
 SCAN_SPAN = 150.0    # 最多在最近端往深处扫多远
-MAX_ELLIPT = 2.0     # 长短轴比上限，超过就不是圆（长条/门框/整片板面）
+MAX_ELLIPT = 1.25    # 长短轴比上限。实测真凸台顶面 1.03~1.18，板面上的假圆 1.38
 MIN_Z = 300.0        # 扫描下限。不能从「全图最浅」起：地板等近处大平面会占掉分位数
 MAX_Z = 3000.0       # 扫描上限，2 m 档留余量
 # 扫描起点固定的代价：3 mm 步长在不同深度上切到顶面边缘的相位不同，质心有
@@ -105,25 +105,28 @@ def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
         block = None
         z_stop = min(float(np.max(sub[rem])), MAX_Z)
         z = MIN_Z
+        best, best_a, best_lab = None, 0, None
         while z <= z_stop:
             d_px = bar * z / f
             max_area = 3.0 * np.pi * (d_px / 2.0) ** 2 + 150.0
             cand = (rem & (np.abs(sub - z) <= TOL_TOP)).astype(np.uint8)
             cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
             n, lab, stats, _ = cv2.connectedComponentsWithStats(cand, 8)
-            best, best_a = None, 0
             for i in range(1, n):
                 a = int(stats[i, cv2.CC_STAT_AREA])
                 if not (MIN_AREA <= a <= max_area) or a <= best_a:
                     continue
-                if shape_stats(lab == i, z, c["fx"], c["fy"])[1] > MAX_ELLIPT:
+                dm, ratio = shape_stats(lab == i, z, c["fx"], c["fy"])
+                # 面积上限在大深度下会放到上万 px，整片墙都能进来。真正区分
+                # 凸台和墙/板的是「物理直径≈卡尺值」：墙在任意深度下都不会
+                # 恰好是 Ø30 的圆。这一步不能省。
+                if not (0.55 * bar <= dm <= 1.60 * bar) or ratio > MAX_ELLIPT:
                     continue
-                best, best_a = i, a
-            if best is not None:
-                block = lab == best
-                break
+                best, best_a, best_lab = i, a, lab.copy()
             z += STEP_MM
-        if block is None:
+        if best_lab is not None:
+            block = best_lab == best
+        else:
             break
 
         z_med = float(np.median(sub[block]))
