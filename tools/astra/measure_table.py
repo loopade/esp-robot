@@ -1,0 +1,95 @@
+"""任务 F 误差表：把四角 × 三档的采集汇总成一张表。
+
+每格连采 ≥3 帧，脚本对每帧独立测双凸台中心距，取均值和标准差。
+格子定义与文件清单写在 manifest.json（放采集目录，不入库）；格式见下方 DEFAULT。
+
+    python tools/astra/measure_table.py --manifest .workbuddy/tmp/astra-check/manifest.json
+
+为什么要均值而不是单帧：0.7 m 处凸台直径只占 23 px，±1 px 边缘混合就是 ±4%
+的单次散布；八帧实测均值收敛到 0.63%，单帧做不到 0.3%。每格必须采 ≥3 帧。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from camera import depth_to_xyz, load_calibration  # noqa: E402
+from spacing_check import find_posts, shape_stats  # noqa: E402
+
+DEFAULT = {
+    "truth": 99.95,
+    "bar": 29.84,
+    "positions": ["center", "left-top", "right-top", "left-bottom", "right-bottom"],
+    "distances": ["0.7m", "1.2m", "2.0m"],
+    "entries": [],     # {"pos": "center", "dist": "0.7m", "files": ["dp_r1.npz", ...]}
+}
+
+
+def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float]:
+    """返回 (中心距 mm, 顶面等效直径 mm 的均值)。"""
+    data = np.load(path)
+    depth = np.median(data["depth"], axis=0).astype(np.float32)
+    posts = find_posts(depth, bar, calib, (0, 0, depth.shape[1], depth.shape[0]))
+    posts.sort(key=lambda p: p["u"])
+    xyz = depth_to_xyz(depth, calib)
+    pts = []
+    for p in posts:
+        yy, xx = np.nonzero(p["core"])
+        sel = xyz[yy, xx]
+        sel = sel[sel[:, 2] > 0]
+        pts.append(sel.mean(axis=0))
+    d = float(np.linalg.norm(pts[0] - pts[1]))
+    c = calib["depth"]
+    dm = [shape_stats(p["core"], p["z"], c["fx"], c["fy"])[0] for p in posts]
+    return d, float(np.nanmean(dm))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="任务 F 双凸台误差表")
+    ap.add_argument("--manifest", required=True)
+    args = ap.parse_args()
+
+    with open(args.manifest, encoding="utf-8") as fh:
+        mf = json.load(fh)
+    root = os.path.dirname(os.path.abspath(args.manifest))
+    calib = load_calibration()
+    truth, bar = mf.get("truth", DEFAULT["truth"]), mf.get("bar", DEFAULT["bar"])
+    positions, distances = mf["positions"], mf["distances"]
+    cells = {}
+    for e in mf["entries"]:
+        cells[(e["pos"], e["dist"])] = e["files"]
+
+    print(f"标定 {calib.get('calibration_id')}  真值 {truth:.2f} mm  "
+          f"凸台直径 {bar:.2f} mm\n")
+    print(f"{'位置':<14}" + "".join(f"{d:>26}" for d in distances))
+    print("-" * (14 + 26 * len(distances)))
+    for pos in positions:
+        row = f"{pos:<14}"
+        for dist in distances:
+            files = cells.get((pos, dist), [])
+            if not files:
+                row += f"{'—':>26}"
+                continue
+            vals, dms = [], []
+            for fn in files:
+                d, dm = measure_one(os.path.join(root, fn), calib, bar)
+                vals.append(d)
+                dms.append(dm)
+            a = np.array(vals)
+            mean, sd = a.mean(), a.std(ddof=1) if len(a) > 1 else 0.0
+            err = (mean - truth) / truth * 100
+            flag = "!" if np.nanmean(dms) < 0.5 * bar or np.nanmean(dms) > 2 * bar else ""
+            row += f"{mean:7.2f}±{sd:4.2f} ({err:+.2f}%) n={len(a)}{flag:>10}"
+        print(row)
+
+    print("\n标注：— 未采；± 为逐帧标准差；! 顶面等效直径异常，该格不要采信")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
