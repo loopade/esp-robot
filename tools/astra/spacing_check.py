@@ -53,7 +53,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from camera import depth_to_xyz, load_calibration  # noqa: E402
+from camera import load_calibration  # noqa: E402
 
 TOL_TOP = 6.0        # 顶面判定：与扫描深度差 6 mm 内（凸台高 12 mm，留一半余量）
 TOL_CORE = 3.5       # 顶面收紧：再按块内中位深度切一圈，去掉侧壁斜坡与边缘混合
@@ -107,8 +107,11 @@ def refine_top_centroid(sub: np.ndarray, u0: float, v0: float, z0: float,
     tot = float(weights.sum())
     if tot <= 0:
         return u0, v0, z0, 0.0
+    # z 仍返回 z0（扫描得到的原始顶面深度），不用加权深度：权重 bg−sub 会让
+    # 浅的侧壁斜坡拿高权重，把 z 系统性拉浅 1~5 mm（实测 0.7 m 拉浅 ~2 mm、
+    # 1.2 m ~5 mm），直接污染反投的 X/Y 尺度。质心用加权、深度用原始值。
     return (float((xx * weights).sum() / tot), float((yy * weights).sum() / tot),
-            float((sub * weights).sum() / tot), tot)
+            float(z0), tot)
 
 
 def find_posts(depth: np.ndarray, bar: float, calib: dict, roi):
@@ -216,14 +219,18 @@ def main() -> int:
         return 1
     posts.sort(key=lambda p: p["u"])
 
-    xyz = depth_to_xyz(depth, calib)
-    pts, stats = [], []
+    # 距离用 refine_top_centroid 的加权质心，不用 core mask 的像素平均：
+    # 1.2 m 处两凸台间距只 54 px、顶面直径 16 px，深度量化把相邻台阶黏成
+    # 一片时 core 会被撑偏（实测 D_moment 42.5 vs 卡尺 29.84，距离 −4.2%）。
+    # 固定窗口 + 深度加权的质心把侧壁低权重压掉，同样帧给 −0.1%。
+    pts = []
     for p in posts:
-        yy, xx = np.nonzero(p["core"])
-        sel = xyz[yy + y0, xx + x0]
-        sel = sel[sel[:, 2] > 0]
-        pts.append(sel.mean(axis=0))
-        stats.append(shape_stats(p["core"], p["z"], c["fx"], c["fy"]))
+        pts.append(np.array([
+            (p["u"] - c["cx"]) * p["z"] / c["fx"],
+            (p["v"] - c["cy"]) * p["z"] / c["fy"],
+            p["z"],
+        ]))
+    stats = [shape_stats(p["core"], p["z"], c["fx"], c["fy"]) for p in posts]
 
     dist = float(np.linalg.norm(pts[0] - pts[1]))
     px_dist = float(abs(posts[0]["u"] - posts[1]["u"]))
@@ -265,6 +272,15 @@ def main() -> int:
     for n, dm in bad:
         print(f"⚠ {n}凸台等效直径 {dm:.1f} mm，与卡尺 {args.bar:.1f} 不是同一量级 —— "
               "顶面识别不干净，此次间距不要采信")
+    # refine 质心相对 raw 质心的偏移。正常 <1 px；超过顶面半径 20% 说明
+    # 权重窗口抓到侧壁/背景（实测 r4 一个凸台 dv=5.32 px → 距离虚高 4.7 mm），
+    # 深度差自检抓不到这种单帧失败。
+    r_px = 0.5 * args.bar * np.sqrt(c["fx"] * c["fy"]) / np.mean([p["z"] for p in posts])
+    for n, p in zip(("左", "右"), posts):
+        shift = np.hypot(p["u"] - p["u_raw"], p["v"] - p["v_raw"])
+        if shift > 0.2 * r_px:
+            print(f"⚠ {n}凸台质心修正偏移 {shift:.2f} px（顶面半径 {r_px:.1f} px 的 "
+                  f"{shift/r_px*100:.0f}%）—— 顶面权重窗口抓偏，此次间距不要采信")
     if not bad:
         if abs(rel) < 0.3:
             print("判定：<0.3%，这档可用")

@@ -18,7 +18,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from camera import depth_to_xyz, load_calibration  # noqa: E402
+from camera import load_calibration  # noqa: E402
 from spacing_check import find_posts, shape_stats  # noqa: E402
 
 DEFAULT = {
@@ -36,19 +36,25 @@ def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float, float
     depth = np.median(data["depth"], axis=0).astype(np.float32)
     posts = find_posts(depth, bar, calib, (0, 0, depth.shape[1], depth.shape[0]))
     posts.sort(key=lambda p: p["u"])
-    xyz = depth_to_xyz(depth, calib)
-    pts = []
-    for p in posts:
-        yy, xx = np.nonzero(p["core"])
-        sel = xyz[yy, xx]
-        sel = sel[sel[:, 2] > 0]
-        pts.append(sel.mean(axis=0))
+    c = calib["depth"]
+    # 与 spacing_check.py 一致：用 refine_top_centroid 的加权质心，不用 core
+    # mask 的像素平均。1.2 m 处 core 被深度量化黏连撑偏，会把 −0.1% 测成 −4%。
+    pts = [np.array([
+        (p["u"] - c["cx"]) * p["z"] / c["fx"],
+        (p["v"] - c["cy"]) * p["z"] / c["fy"],
+        p["z"],
+    ]) for p in posts]
     d = float(np.linalg.norm(pts[0] - pts[1]))
     # 判据用 find_posts 的顶面 z，不用三维点云质心的 z：后者在坏帧上会把
     # 错抓的背景与真凸台平均，反而洗掉深度差（r4 错帧 152mm → 质心 1.8mm）。
     dz = abs(float(posts[0]["z"] - posts[1]["z"]))
-    c = calib["depth"]
     dm = [shape_stats(p["core"], p["z"], c["fx"], c["fy"])[0] for p in posts]
+    # refine 质心偏移超顶面半径 20%：权重窗口抓偏（r4 dv=5.32 px），
+    # 深度差自检抓不到。返回负数 dz 让主循环按坏帧剔除。
+    r_px = 0.5 * bar * np.sqrt(c["fx"] * c["fy"]) / np.mean([p["z"] for p in posts])
+    if any(np.hypot(p["u"] - p["u_raw"], p["v"] - p["v_raw"]) > 0.2 * r_px
+           for p in posts):
+        dz = float("inf")
     return d, float(np.nanmean(dm)), dz
 
 
