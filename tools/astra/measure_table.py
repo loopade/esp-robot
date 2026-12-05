@@ -44,7 +44,9 @@ def measure_one(path: str, calib: dict, bar: float) -> tuple[float, float, float
         sel = sel[sel[:, 2] > 0]
         pts.append(sel.mean(axis=0))
     d = float(np.linalg.norm(pts[0] - pts[1]))
-    dz = abs(float(pts[0][2] - pts[1][2]))
+    # 判据用 find_posts 的顶面 z，不用三维点云质心的 z：后者在坏帧上会把
+    # 错抓的背景与真凸台平均，反而洗掉深度差（r4 错帧 152mm → 质心 1.8mm）。
+    dz = abs(float(posts[0]["z"] - posts[1]["z"]))
     c = calib["depth"]
     dm = [shape_stats(p["core"], p["z"], c["fx"], c["fy"])[0] for p in posts]
     return d, float(np.nanmean(dm)), dz
@@ -76,21 +78,28 @@ def main() -> int:
             if not files:
                 row += f"{'—':>26}"
                 continue
-            vals, dms, dzs = [], [], []
+            vals, dzs, bad = [], [], 0
             for fn in files:
                 d, dm, dz = measure_one(os.path.join(root, fn), calib, bar)
+                # 单帧深度差>3mm：识别错帧（如抓到背景）或该帧靶标歪了。
+                # 逐帧剔除，不能让它混进均值——坏帧常因巧合算出「看着正常」的数。
+                if dz > 3.0:
+                    bad += 1
+                    continue
                 vals.append(d)
-                dms.append(dm)
                 dzs.append(dz)
             a = np.array(vals)
+            if len(a) == 0:
+                row += f"{'全坏帧':>26}"
+                continue
             mean, sd = a.mean(), a.std(ddof=1) if len(a) > 1 else 0.0
             err = (mean - truth) / truth * 100
-            flag = "" if np.nanmean(dzs) <= 3.0 else " SLOPE"
+            flag = f" -{bad}bad" if bad else ""
             row += f"{mean:7.2f}±{sd:4.2f} ({err:+.2f}%) n={len(a)}{flag:>10}"
         print(row)
 
-    print("\n标注：— 未采；± 为逐帧标准差；SLOPE 两凸台深度差>3mm（靶标没摆平），"
-          "该格是姿态误差不是传感器误差，须重摆重采")
+    print("\n标注：— 未采；± 为逐帧标准差；-Nbad 有 N 帧深度差>3mm（识别错或靶标歪），"
+          "已逐帧剔除。整格都坏说明靶标没摆平，须重摆重采")
     return 0
 
 
