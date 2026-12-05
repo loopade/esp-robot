@@ -69,14 +69,15 @@ def main() -> int:
 
     print(f"标定 {calib.get('calibration_id')}  真值 {truth:.2f} mm  "
           f"凸台直径 {bar:.2f} mm\n")
-    print(f"{'位置':<14}" + "".join(f"{d:>26}" for d in distances))
-    print("-" * (14 + 26 * len(distances)))
+    cell_w = 32
+    print(f"{'位置':<14}" + "".join(f"{d:>{cell_w}}" for d in distances))
+    print("-" * (14 + cell_w * len(distances)))
     for pos in positions:
         row = f"{pos:<14}"
         for dist in distances:
             files = cells.get((pos, dist), [])
             if not files:
-                row += f"{'—':>26}"
+                row += f"{'—':>{cell_w}}"
                 continue
             vals, dzs, bad = [], [], 0
             for fn in files:
@@ -90,12 +91,13 @@ def main() -> int:
                 dzs.append(dz)
             a = np.array(vals)
             if len(a) == 0:
-                row += f"{'全坏帧':>26}"
+                row += f"{'全坏帧':>{cell_w}}"
                 continue
             mean, sd = a.mean(), a.std(ddof=1) if len(a) > 1 else 0.0
             err = (mean - truth) / truth * 100
             flag = f" -{bad}bad" if bad else ""
-            row += f"{mean:7.2f}±{sd:4.2f} ({err:+.2f}%) n={len(a)}{flag:>10}"
+            cell = f"{mean:.2f}±{sd:.2f} ({err:+.2f}%) n={len(a)}{flag}"
+            row += f"{cell:>{cell_w}}"
         print(row)
 
     print("\n标注：— 未采；± 为逐帧标准差；-Nbad 有 N 帧深度差>3mm（识别错或靶标歪），"
