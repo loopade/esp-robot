@@ -33,7 +33,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from camera import load_calibration  # noqa: E402
+from camera import depth_to_xyz, load_calibration  # noqa: E402
 
 
 def subpixel_peak(g: np.ndarray, i: int) -> float:
@@ -44,8 +44,14 @@ def subpixel_peak(g: np.ndarray, i: int) -> float:
     return k + (0.5 * (a - c) / den if abs(den) > 1e-9 else 0.0)
 
 
-def find_target(depth: np.ndarray, roi) -> tuple[np.ndarray, float]:
-    """在 ROI 内取「比周围更近的那块平坦区域」作为靶标，返回 (掩码, 靶标深度中位)。"""
+def find_target(depth: np.ndarray, roi, calib: dict) -> tuple[np.ndarray, float]:
+    """在 ROI 内取「比周围更近的那块平坦区域」作为靶标，返回 (掩码, 靶标深度中位)。
+
+    两步。第一步只按「比背景近 40 mm」粗选，用来拿一块种子；第二步用种子拟合平面，
+    再把「到平面距离 < 5 mm」的像素收进来。必须这样分两步，因为靶标很少正对相机：
+    偏航 23° 的 A4 左右两端深度差 100 mm，只用深度阈值会把纸从中间切断，右侧半张
+    纸被当成背景（2026-12-05 实测：纸宽 200 px 只认出 56 px）。
+    """
     import cv2
 
     x0, y0, x1, y1 = roi
@@ -59,13 +65,43 @@ def find_target(depth: np.ndarray, roi) -> tuple[np.ndarray, float]:
     n, lab, stats, _ = cv2.connectedComponentsWithStats(cand, 8)
     if n < 2:
         raise RuntimeError("ROI 内找不到比背景更近的连通块，靶标可能不在量程")
-    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    mask = (lab == i).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    mask = (lab == 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA])))
+
+    xyz = depth_to_xyz(depth, calib)[y0:y1, x0:x1]
+    for _ in range(3):
+        pts = xyz[mask]
+        pts = pts[pts[:, 2] > 0]
+        if pts.shape[0] < 500:
+            break
+        c = pts.mean(0)
+        rms = np.linalg.svd(pts - c, full_matrices=False)[1][-1] / np.sqrt(len(pts))
+        normal = np.linalg.svd(pts - c, full_matrices=False)[2][-1]
+        grow = (valid & (np.abs((xyz - c) @ normal) < max(5.0, 2.5 * rms))).astype(np.uint8)
+        grow = cv2.morphologyEx(grow, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        k, lb, st, _ = cv2.connectedComponentsWithStats(grow, 8)
+        if k < 2:
+            break
+        grown = lb == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+        gx, gy = np.nonzero(grown)
+        # 吞到 ROI 边上就是连成背景了（纸和墙共面时平面会长进去），退回上一步
+        if gx.min() == 0 or gy.min() == 0 or gx.max() == grown.shape[1] - 1 or gy.max() == grown.shape[0] - 1:
+            break
+        mask = grown
+
+    mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     ys, xs = np.nonzero(mask)
     z_fg = float(np.median(sub[mask > 0]))
+    tilt = 0.0
+    pts = xyz[mask > 0]
+    if pts.shape[0] > 500:
+        cc = pts.mean(0)
+        nt = np.linalg.svd(pts - cc, full_matrices=False)[2][-1]
+        if nt[2] < 0:
+            nt = -nt
+        tilt = float(np.degrees(np.arctan2(abs(nt[0]), nt[2])))
     print(f"靶标 深度 {z_fg:.0f} mm  包围盒 x {xs.min() + x0}..{xs.max() + x0} "
-          f"y {ys.min() + y0}..{ys.max() + y0}  {xs.max() - xs.min() + 1}×{ys.max() - ys.min() + 1} px")
+          f"y {ys.min() + y0}..{ys.max() + y0}  {xs.max() - xs.min() + 1}×{ys.max() - ys.min() + 1} px"
+          f"  偏航 {tilt:.0f}°")
     full = np.zeros_like(depth, np.uint8)
     full[y0:y1, x0:x1] = mask
     return full, z_fg
@@ -139,13 +175,15 @@ def measure(depth: np.ndarray, mask: np.ndarray, calib: dict):
         e = scan_line(depth[y], max(x0 - pad, 0), min(x1 + pad, W), fg_of(depth[y], x0, x1))
         if e:
             l, r, zl, zr = e
-            widths.append((r - cx) * zr / fx - (l - cx) * zl / fx)
+            dx = (r - cx) * zr / fx - (l - cx) * zl / fx
+            widths.append(float(np.hypot(dx, zr - zl)))
     dT = depth.T
     for x in range(x0 + pad, x1 - pad):
         e = scan_line(dT[x], max(y0 - pad, 0), min(y1 + pad, H), fg_of(dT[x], y0, y1))
         if e:
             t, b, zt, zb = e
-            heights.append((b - cy) * zb / fy - (t - cy) * zt / fy)
+            dy = (b - cy) * zb / fy - (t - cy) * zt / fy
+            heights.append(float(np.hypot(dy, zb - zt)))
 
     if len(widths) < 10 or len(heights) < 10:
         steps = edge_steps(depth, mask)
@@ -153,8 +191,8 @@ def measure(depth: np.ndarray, mask: np.ndarray, calib: dict):
         msg = f"有效扫描太少（宽 {len(widths)} 行 / 高 {len(heights)} 列）。"
         if weak:
             msg += (f" 四边深度落差 {' '.join(f'{k}{steps[k]:.0f}mm' for k in steps)}，"
-                    f"{'/'.join(weak)}边不足 40 mm —— 靶标与背景几乎共面，深度里没有台阶可找。"
-                    "把纸垫起 3~5 mm 离开背景再测。")
+                    f"{'/'.join(weak)}边不足 40 mm —— 深度里那条边断不开。"
+                    "靶标要放在比背景明显更远的支撑上（离墙 30~50 cm），别贴着墙。")
         raise RuntimeError(msg)
     return (float(np.median(widths)), float(np.median(heights)),
             float(np.percentile(widths, 10)), float(np.percentile(widths, 90)),
@@ -193,7 +231,7 @@ def main() -> int:
     roi = tuple(int(t) for t in args.roi.split(",")) if args.roi else \
         (0, 0, depth.shape[1], depth.shape[0])
 
-    mask, z_fg = find_target(depth, roi)
+    mask, z_fg = find_target(depth, roi, calib)
     steps = edge_steps(depth, mask)
     print("四边深度台阶 " + "  ".join(f"{k}{v:.0f}mm" for k, v in steps.items())
           + "（<40 mm 说明那条边与背景共面，边界可能靠不住）")
