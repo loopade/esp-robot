@@ -1,0 +1,286 @@
+"""孪生验收：不通过就不算孪生。
+
+六项各自独立可失败：
+  A 协议：同字节指令的接受/拒绝/超时语义与固件一致；
+  B 时序：45° 台阶的墙钟时长与固件轨迹公式一致；
+  C 几何：孪生各 link 位姿 = ik_solver 的 FK（同一份 URDF）；
+  D 相机：已知三维点投影 → 取渲染深度 → 反投影，回到原点的误差；
+  E 视野：可达壳与相机视锥是否有交集（决定视觉能否监督抓取）；
+  F 执行：位置伺服对指令轨迹的跟踪误差上限。
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import socket
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import wire                                       # noqa: E402
+from plant import (ArmPlant, BASE_MAX_STEP_DEG, BASE_MAX_VELOCITY_DEG_S,
+                   CONTROL_PERIOD_S)              # noqa: E402
+from twin import Twin                             # noqa: E402
+
+IK_PATH = os.path.join(HERE, '..', '..', '.workbuddy', 'tmp', 'ik', 'ik_solver.py')
+_spec = importlib.util.spec_from_file_location('esp_ik', IK_PATH)
+ik = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ik)
+
+
+def check(name, ok, detail, diag=False):
+    """diag=True 表示这是一条硬件诊断，不是通过/失败判据（例如相机装在哪里的结论）。"""
+    label = 'DIAG' if diag else ('PASS' if ok else 'FAIL')
+    print('%-4s %-6s %s' % (label, name, detail), flush=True)
+    return dict(name=name, ok=bool(ok), detail=detail, diag=bool(diag))
+
+
+def test_protocol(twin):
+    """A：用真机会收到的字节串驱动，检查固件语义。"""
+    results = []
+    runtime_plant = twin.plant
+
+    # 未使能：joint_goal 必须被拒并计数
+    before = runtime_plant.rejected_goals
+    accepted = runtime_plant.apply_goal([0.0] * 6)
+    results.append(check('A1', (not accepted) and runtime_plant.rejected_goals == before + 1,
+                         '未使能时 joint_goal 被拒，rejected_goals %d->%d'
+                         % (before, runtime_plant.rejected_goals)))
+
+    # 紧凑 JSON 才认；带空格的 JSON 固件认不出来（子串匹配）
+    results.append(check('A2', wire.decode(b'{"type": "enable"}') is None and
+                         wire.decode(b'{"type":"enable"}') is not None,
+                         '带空格的 "type": "enable" 不被识别（与固件子串匹配一致）'))
+
+    # 弧度 → 度：发 0.5 rad 必须变成 28.6479°
+    command = wire.decode(b'{"type":"joint_goal","position":[0.5,0,0,0,0,0],"speed_scale":1.0}')
+    results.append(check('A3', command is not None and abs(math.degrees(command.positions_rad[0]) - 28.6479) < 1e-3,
+                         'joint_goal 的 position 按弧度解析（0.5 rad = 28.648°）'))
+
+    # 限位夹紧：目标 200° 必须夹到 90°
+    runtime_plant.enabled = True
+    runtime_plant.apply_goal([200.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    results.append(check('A4', abs(runtime_plant.target_deg[0] - 90.0) < 1e-9,
+                         '超限目标被夹到固件限位 90°（实际 %.1f°）' % runtime_plant.target_deg[0]))
+
+    # 目标超时：400 ms 没有新目标就在半途冻结（不是把剩余轨迹走完）
+    plant = ArmPlant(now_ms=0.0)
+    plant.enable()
+    plant.apply_goal([0.0, -45.0, 0.0, 0.0, 0.0, 0.0], 1.0)
+    now = 0.0
+    for cycle in range(200):
+        now += CONTROL_PERIOD_S * 1000
+        plant.tick(now, goal_received=(cycle == 0))
+        if plant.plan is None:
+            break
+    frozen_early = plant.plan is None and abs(plant.current_deg[1] + 45.0) > 5.0
+    results.append(check('A5', frozen_early,
+                         '无新目标 %d ms 后原地冻结（holding=%s，停在 %.1f°，没走完 -45°）'
+                         % (now, plant.holding, plant.current_deg[1])))
+
+    # stop 立即冻结、release 撤使能
+    plant2 = ArmPlant(); plant2.enable(); plant2.apply_goal([0.0, -45.0, 0.0, 0.0, 0.0, 0.0], 1.0)
+    plant2.tick(33.0)
+    plant2.hold()
+    results.append(check('A6', plant2.plan is None and plant2.target_deg == plant2.current_deg,
+                         'stop 取消在途轨迹并把目标收敛到当前位置'))
+    plant2.release()
+    results.append(check('A7', (not plant2.enabled) and (not plant2.holding),
+                         'release 撤掉脉冲（output_enabled=False）'))
+    return results
+
+
+def test_timing(twin):
+    """B：45° 台阶的理论周期数 vs 孪生实际走的周期数。"""
+    twin.reset()
+    plant = twin.plant
+    plant.enable()
+    travel, scale = 45.0, 1.0
+    max_step = BASE_MAX_STEP_DEG * scale
+    max_vel = BASE_MAX_VELOCITY_DEG_S * scale
+    step_limited = math.ceil(travel / max_step)
+    duration = max(travel / max_vel, CONTROL_PERIOD_S)
+    velocity_limited = math.ceil(duration / CONTROL_PERIOD_S)
+    expected = max(step_limited, velocity_limited)
+
+    plant.apply_goal([0.0, travel, 0.0, 0.0, 0.0, 0.0], scale)
+    cycles = 0
+    while plant.plan is not None and cycles < 1000:
+        cycles += 1
+        plant.tick(cycles * CONTROL_PERIOD_S * 1000)
+    return [check('B1', cycles == expected,
+                  '45° 台阶理论 %d 周期（步长限 %d / 速度限 %d），实走 %d 周期'
+                  % (expected, step_limited, velocity_limited, cycles))]
+
+
+def test_geometry(twin):
+    """C：孪生的 link 位姿必须等于 ik_solver 用同一份 URDF 算的 FK。"""
+    import mujoco
+    q_deg = [12.0, -20.0, 15.0, 8.0, -5.0, -6.0]
+    twin.reset()
+    twin.plant.current_deg = list(q_deg)
+    twin.plant.joint_positions()
+    twin._write_arm()
+    mujoco.mj_forward(twin.model, twin.data)
+
+    frames = ik.fk({name: math.radians(value) for name, value in zip(
+        ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6'], q_deg)})
+    worst_pos, worst_rot = 0.0, 0.0
+    for link, (rotation, position) in frames.items():
+        body = mujoco.mj_name2id(twin.model, mujoco.mjtObj.mjOBJ_BODY, link)
+        if body < 0:
+            continue
+        np_pos = twin.data.xpos[body]
+        np_rot = twin.data.xmat[body].reshape(3, 3)
+        worst_pos = max(worst_pos, float(np.linalg.norm(np_pos - position)))
+        worst_rot = max(worst_rot, float(np.max(np.abs(np_rot - rotation))))
+    return [check('C1', worst_pos < 1e-6 and worst_rot < 1e-5,
+                  '%d 个 link：位置最大差 %.2e m，旋转最大差 %.2e' % (len(frames), worst_pos, worst_rot))]
+
+
+def reproject_error(capture, points):
+    """已知三维点 → 投影 → 取渲染深度 → 反投影，返回每个点的误差（米）。"""
+    K, T, depth = capture['intrinsic_K'], capture['T_world_from_optical'], capture['depth_m']
+    inverse = np.linalg.inv(T)
+    inverse_k = np.linalg.inv(K)
+    errors = []
+    for point in points:
+        optical = inverse @ np.append(np.asarray(point, dtype=float), 1.0)
+        if optical[2] <= 1e-6:
+            continue
+        uvw = K @ optical[:3]
+        u, v = int(round(uvw[0] / uvw[2])), int(round(uvw[1] / uvw[2]))
+        if not (0 <= u < depth.shape[1] and 0 <= v < depth.shape[0]):
+            continue
+        d = float(depth[v, u])
+        back = (T @ np.append(inverse_k @ np.array([u, v, 1.0]) * d, 1.0))[:3]
+        errors.append(float(np.linalg.norm(back - np.asarray(point, dtype=float))))
+    return errors
+
+
+def test_camera(twin):
+    """D：相机链路本身。用外部工位相机拍的桌面格点做反投影，误差只反映模型/内参是否自洽。"""
+    twin.reset()
+    capture = twin.capture('fixture')
+    # 取一块没有物体的桌面（物体都在 y∈[-0.13, 0.06]），否则测到的是遮挡而不是相机误差
+    grid = [(x, y, 0.0) for x in (0.10, 0.18, 0.26) for y in (-0.30, -0.24, -0.18)]
+    errors = reproject_error(capture, grid)
+    if len(errors) < 6:
+        return [check('D1', False, '只有 %d/%d 个格点落在外部相机视场内' % (len(errors), len(grid)))]
+    worst = max(errors)
+    return [check('D1', worst < 0.005,
+                  '外部相机 %d 个桌面格点反投影最大误差 %.2f mm（阈值 5 mm）'
+                  % (len(errors), worst * 1000))]
+
+
+def _visible_count(capture, points, tolerance=0.02):
+    """投影 → 用渲染深度反投影 → 与原始三维点比位置。
+
+    注意不能用「渲染深度 ≈ 点到相机的直线距离」判断：渲染深度是光轴方向的距离，
+    斜视时会差出十几厘米，那不是遮挡而是投影几何。
+    """
+    return sum(1 for error in reproject_error(capture, points) if error < tolerance)
+
+
+def test_field_of_view(twin):
+    """E：相机能不能看见「要抓的东西」和「抓取点位」。
+
+    只测可达空间整体没有意义（机械臂自己就会挡住大半），这里直接测两件要紧的事：
+    ① 三个物体各取顶面中心，是否被相机看到；
+    ② 抓取姿态下夹爪所在的位置，是否被相机看到。
+    机器人自带相机（CAD 安装位）在这一项上会失败，那是硬件结论，不是软件 bug。
+    """
+    twin.reset()
+    objects = [np.asarray(position) + np.array([0.0, 0.0, 0.02])
+               for position in twin.object_poses().values()]
+    cameras = ['astra'] + [fixture['name'] for fixture in twin.scene.get('fixture_cameras', [])]
+    # 静止姿态：物体可见性
+    ratios = {}
+    for camera in cameras:
+        ratios[camera] = _visible_count(twin.capture(camera), objects) / max(len(objects), 1)
+    # 抓取姿态：夹爪位置可见性（用红块上方 6 cm 的目标点反解）
+    grasp_points = []
+    for roll in (-0.6, 0.0, 0.6):
+        try:
+            solution = ik.solve_pose([0.21, -0.04, 0.06], roll=roll)
+        except ValueError:
+            continue
+        twin.reset()
+        twin.plant.enable()
+        twin.plant.current_deg = [np.degrees(solution['joint_%d' % i]) for i in range(1, 7)]
+        twin.plant.target_deg = list(twin.plant.current_deg)
+        twin.plant.plan = None
+        twin.advance(0.05)
+        grasp_points.append(np.asarray(ik.fk(solution)[ik.TOOL][1], dtype=float))
+    if grasp_points:
+        for camera in cameras:
+            capture = twin.capture(camera)
+            ratios[camera] = 0.5 * ratios[camera] + 0.5 * (
+                _visible_count(capture, grasp_points) / len(grasp_points))
+    detail = '；'.join('%s 看见物体/夹爪 %.0f%%' % (name, value * 100) for name, value in ratios.items())
+    best = max(ratios.values()) if ratios else 0.0
+    results = [check('E1', best > 0.5, '至少一台相机覆盖物体与抓取点：' + detail)]
+    if 'astra' in ratios and ratios['astra'] <= 0.5:
+        results.append(check('E2', True,
+                             '机器人自带相机（%s 安装位）可见率 %.0f%%——这是硬件结论，不是软件缺陷'
+                             % (twin.scene['camera']['active'], ratios['astra'] * 100), diag=True))
+    return results, dict(visibility=ratios)
+
+
+def test_tracking(twin):
+    """F：位置伺服跟踪误差。这个数决定「渲染的位姿」能否代表「指令的位姿」。"""
+    twin.reset()
+    plant = twin.plant
+    plant.enable()
+    plant.apply_goal([20.0, -35.0, 25.0, 10.0, -10.0, -5.0], 2.0)
+    worst = 0.0
+    for cycle in range(120):
+        plant.tick(cycle * CONTROL_PERIOD_S * 1000)
+        twin.advance(CONTROL_PERIOD_S)
+        worst = max(worst, twin.tracking_error_deg())
+    return [check('F1', worst < 1.0, '六轴跟踪误差最大 %.3f°（阈值 1°）' % worst)], dict(tracking_error_deg=worst)
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description='孪生验收')
+    parser.add_argument('--camera', default=None, help='相机安装位（scene.json 里的 mounts 键）')
+    args = parser.parse_args(argv)
+    twin = Twin(mount=args.camera)
+    print('camera mount: %s' % twin.scene['camera']['active'])
+    print('model: %d body / %d geom / %d joint / %d actuator' %
+          (twin.model.nbody, twin.model.ngeom, twin.model.njnt, twin.model.nu))
+    results = []
+    results += test_protocol(twin)
+    results += test_timing(twin)
+    results += test_geometry(twin)
+    results += test_camera(twin)
+    fov_results, fov_data = test_field_of_view(twin)
+    results += fov_results
+    track_results, track_data = test_tracking(twin)
+    results += track_results
+
+    report = dict(model=dict(bodies=twin.model.nbody, geoms=twin.model.ngeom,
+                             joints=twin.model.njnt, actuators=twin.model.nu),
+                  checks=results, field_of_view=fov_data, tracking=track_data,
+                  notes=twin.builder.notes, generated_at=time.strftime('%Y-%m-%d %H:%M:%S'))
+    out = os.path.join(HERE, '.build', 'verify_twin_report.json')
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, 'w', encoding='utf-8') as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
+    failed = [r['name'] for r in results if not r['ok']]
+    print('\n%d/%d 通过；报告 %s' % (len(results) - len(failed), len(results), out))
+    if failed:
+        print('失败项：', ', '.join(failed))
+    twin.close()
+    return 0 if not failed else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

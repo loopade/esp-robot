@@ -26,5 +26,8 @@ pc/arm_stack/ros2_ws/src/arm_description/
 # OrbbecSDK 在进程工作目录写 ./Log/，采集脚本从仓库根跑就会落在这里
 Log/
 
+# MuJoCo 数字孪生的渲染截图/场景快照/日志/验收报告，运行时生成，不入库
+pc/twin/.build/
+
 # 本机工作区数据（记忆、一次性脚本与运行报告），不入库
 .workbuddy/

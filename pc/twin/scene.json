@@ -1,0 +1,264 @@
+{
+  "schema": "esp_twin_scene_v1",
+  "note": "孪生场景参数。凡是 CAD 与标定文件里没有的量都在这里显式给出，并用 source 标注出处；source 以 assumed 开头的项必须在验收报告里列出，等实测后替换。",
+  "floor_z": -0.62,
+  "table": {
+    "pos": [
+      0.32,
+      0.0,
+      -0.02
+    ],
+    "half_size": [
+      0.5,
+      0.4,
+      0.02
+    ],
+    "rgba": [
+      0.72,
+      0.69,
+      0.63,
+      1.0
+    ],
+    "source": "assumed：桌面材质/尺寸按桌面作业台取，台面高度定义为 z=0（与 base_link 同高）"
+  },
+  "robot": {
+    "pos": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "yaw_deg": 0.0,
+    "overview_pos": [
+      0.62,
+      -0.52,
+      0.4
+    ],
+    "overview_xyaxes": [
+      0.7071,
+      0.7071,
+      0.0,
+      -0.2194,
+      0.2194,
+      0.9507
+    ],
+    "overview_fovy": 40.0,
+    "source": "pos 把 base_link 放在台面上（CAD 里 base_link 底面 z=0）；overview 相机是给人看的，不参与标定"
+  },
+  "camera": {
+    "name": "astra",
+    "calibration": "../calibration/astra_pro_plus_060F.json",
+    "pixel_size_m": [
+      0.0036,
+      0.0027
+    ],
+    "active": "cad",
+    "mounts": {
+      "cad": {
+        "link": "astra云台_1_astra_v1_1_Astra_1",
+        "pos_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quat": [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        "source": "URDF/CAD 原值：相机在 base_link 下方 152.6 mm，镜头朝 link +z（视野方向为模型假设，需实测）"
+      },
+      "mast": {
+        "link": "base_link",
+        "pos_m": [
+          0.0,
+          -0.02,
+          0.3
+        ],
+        "quat": [
+          0.640856,
+          0.298836,
+          -0.298836,
+          -0.640856
+        ],
+        "source": "提案（未实施）：立柱 0.30 m、俯 40°。高度/俯角是按「覆盖 r=0.15~0.27 m、z=0~0.35 m 的抓取区」反推的，不是测量值"
+      }
+    }
+  },
+  "servo": {
+    "note": "位置伺服：kp/kv 是孪生用的等效刚度，不是舵机实测参数；堵转力矩按外形型号对应 datasheet（MG996R 11 kg·cm@6V=1.078 N·m，MG90S 1.8 kg·cm@4.8V=0.1765 N·m）。kp 的取值以跟踪误差 < 0.5° 为准，验收脚本会实测。",
+    "joints": {
+      "joint_1": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_1_slave": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_2": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_3": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_4": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5_slave": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_6": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      }
+    }
+  },
+  "objects": [
+    {
+      "name": "block_red",
+      "shape": "box",
+      "half_extent": [
+        0.02,
+        0.02,
+        0.02
+      ],
+      "pos": [
+        0.09,
+        0.1,
+        0.3
+      ],
+      "mass": 0.05,
+      "rgba": [
+        0.78,
+        0.16,
+        0.13,
+        1.0
+      ],
+      "friction": [
+        1.0,
+        0.02,
+        0.001
+      ],
+      "source": "assumed：40 mm 立方、50 g；落点由可达性扫描选定（窗口 0.265–0.370）"
+    },
+    {
+      "name": "block_blue",
+      "shape": "box",
+      "half_extent": [
+        0.02,
+        0.02,
+        0.02
+      ],
+      "pos": [
+        0.03,
+        0.13,
+        0.3
+      ],
+      "mass": 0.05,
+      "rgba": [
+        0.16,
+        0.3,
+        0.72,
+        1.0
+      ],
+      "friction": [
+        1.0,
+        0.02,
+        0.001
+      ],
+      "source": "assumed：同 block_red；与红块相距 67 mm"
+    },
+    {
+      "name": "cup",
+      "shape": "cylinder",
+      "half_extent": [
+        0.03,
+        0.045
+      ],
+      "pos": [
+        -0.03,
+        0.13,
+        0.325
+      ],
+      "mass": 0.06,
+      "rgba": [
+        0.85,
+        0.82,
+        0.72,
+        1.0
+      ],
+      "friction": [
+        0.8,
+        0.02,
+        0.001
+      ],
+      "source": "assumed：φ60×90 mm 纸杯、60 g；同窗口"
+    }
+  ],
+  "collision": {
+    "jaw_links": [
+      "夹爪主动齿轮_1",
+      "夹爪从动齿轮_1"
+    ],
+    "note": "CAD 网格互相嵌套（舵机在壳体里、齿轮在夹爪里），机器人自碰撞在 MuJoCo 里必然爆力，因此机器人内部不做碰撞；只保留 机器人与物体 / 夹爪与物体 / 夹爪两指之间 / 物体与物体 的接触。夹爪两指单列一组，否则夹紧时会互相穿透。"
+  },
+  "physics": {
+    "timestep": 0.002
+  },
+  "fixture_cameras": [
+    {
+      "name": "fixture",
+      "pos_m": [
+        0.12,
+        -0.28,
+        0.72
+      ],
+      "quat": [
+        0.967953,
+        0.197688,
+        -0.03099,
+        -0.151741
+      ],
+      "source": "外部工位俯视相机（三脚架/龙门），非机器人自带；位置按覆盖 r≤0.27 m 的抓取区选，是可实施的工位布置"
+    }
+  ],
+  "platforms": [
+    {
+      "name": "work_platform",
+      "pos": [
+        0.06,
+        0.12,
+        0.14
+      ],
+      "half_size": [
+        0.11,
+        0.09,
+        0.14
+      ],
+      "rgba": [
+        0.62,
+        0.58,
+        0.5,
+        1.0
+      ],
+      "source": "assumed：台面 0.28 m。由 ik_solver 全扫确定：抓取高度 0.30 处可竖直进近窗口 0.265–0.370（105 mm），桌面上 z≈0.02 只有极薄窄环可达"
+    }
+  ]
+}
