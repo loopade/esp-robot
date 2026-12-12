@@ -16,7 +16,7 @@
 
 | 资产 | 位置 | 说明 |
 |---|---|---|
-| 整机 ROS 2 包 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description` | 2026-11-27 从最新 Fusion 装配导出；20 关节、21 link、24 STL；按项目约定不进 Git |
+| 整机 ROS 2 包 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description` | 从最新 Fusion 装配导出；link/joint/STL 数量以 `FACTS.md` 为准（24/23/24），本文不复述历史快照；按项目约定不进 Git |
 | 旧包备份 | `D:\OneDrive\Design\3D\机械臂\ros2\arm_description_legacy_20261127` | 被确认落后的旧导出物，仅供回溯 |
 | 工作区入口 | `A:\Develop\esp-robot\pc\arm_stack\ros2_ws\src\arm_description` | Junction，目标已核实为上面的 D 盘目录 |
 | 底盘外壳 | `D:\OneDrive\Design\3D\机械臂\底盘.3mf` | 原始 3mf；URDF 中已使用导出的 `meshes/base_link.stl` |
@@ -54,8 +54,8 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 
 ## 5. 缺件与已知不一致
 
-1. ~~整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB~~ —— **2026-11-29 已解决**：21 link / 24 STL 齐全（见第 9 节）。GLB 不再需要：三维观测端改为 PC 的 RViz2，直接加载 URDF；手机只做车载计算卡，不渲染模型（依据见 `GOOSE_ARCHITECTURE.md` 2026-11-29 修订）。
-2. ~~Fusion 根节点不一致：接地实例是手机，根候选是底盘~~ —— **2026-11-29 已解决**：唯一根 `base_link` = 底盘，其余 20 个 link 全部可达。
+1. ~~整机：缺底盘 STL/URDF、电池、鹅型壳、Astra 相机、手机网格；缺 GLB~~ —— **已解决**：link/STL 以 `FACTS.md` 为准（24/24），唯一根 `base_link`（见 `FACTS.md`）。GLB 不再需要：三维观测端为 PC 的 RViz2，直接加载 URDF；手机只做车载计算卡，不渲染模型（依据见 `GOOSE_ARCHITECTURE.md` 第 5.1 节、`FACTS.md` 技术路线）。
+2. ~~Fusion 根节点不一致：接地实例是手机，根候选是底盘~~ —— **已解决**：唯一根 `base_link` = 底盘，其余 link 全部可达（数量见 `FACTS.md`）。
 3. `pc/arm_stack/ros2_ws/src/arm_debug/launch/visual_debug.launch.py` 仍寻找 `urdf/arm_platform.urdf.xacro` 和 `rviz/arm_debug.rviz`，实际导出是 `urdf/机械臂.xacro` 与 `config/display.rviz`。该启动文件目前不能直接用；本轮未改代码，先记录差异。
 4. `arm_description/display.launch.py` 会自动挑选含 `<link ` 的 Xacro，因此机械臂静态显示路径与当前导出兼容。
 5. 没有实测轴角反馈；即使 RViz 随目标角运动，也只能说明轨迹估计，不能证明实体到位。
@@ -112,7 +112,7 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - 唯一根：`base_link` = 底盘实例（`base_link:1`，5.12 kg，3 个实体），对应网格 `meshes/base_link.stl`。这是 ROS 固定约定，根 link 就叫 `base_link`。
 - 机械臂安装板 `arm_base_link:1`（0.585 kg）作为 `arm_base_link_1`，是根的子 link，对应 `meshes/arm_base_link_1.stl`。它是机械臂链的起点，与根区分开。
 - 同一层的子 link：`电池_1`、`astra_v1_1`（相机）、`鹅型壳_1`、`手机_1` 均挂在 `base_link` 下。
-- 机械臂链：`base_link → arm_base_link_1 → MG996R.SLDPRT_1 → J1主动齿轮_1`，以及 `arm_base_link_1 → J1中心轴_1 → J1从动齿轮_1 → J2底座_1 → J2臂_1 → J3臂_1 → 夹爪_1` 等；共 20 关节、21 link。
+- 机械臂链：`base_link → arm_base_link_1 → MG996R.SLDPRT_1 → J1主动齿轮_1`，以及 `arm_base_link_1 → J1中心轴_1 → J1从动齿轮_1 → J2底座_1 → J2臂_1 → J3臂_1 → 夹爪_1` 等；link/joint 数量以 `FACTS.md` 为准。
 - 校验结果：`MISSING_CHILD` 为空，`ROOTS` 只有 `base_link`。
 
 **命名规范（2026-11-27 定稿）**
@@ -267,4 +267,4 @@ Xacro 中所有 mesh 使用 `scale="0.001 0.001 0.001"`，即假定 STL 单位�
 - TF 的 `Show Arrows` / `Show Axes` 由 `true` 改为 `false`。原先 21 个 link 每个画三条坐标轴箭头，把模型淹了。
 - 默认视角 `Distance` 0.84 → 1.15，`Focal Point.z` 0 → 0.28，`Pitch` 0.61 → 0.35，保证底盘到夹爪一次框全（原视角把大臂截在画面外）。
 
-**已知取舍**：URDF 的一个 `<visual>` 只能挂一种材质，而导出的是整个 occurrence 合并后的单个 STL，所以一个零件内部的多材质（如 `J3臂_1` 的白 ABS 加强件 + 钢齿轮）只能保留面积占主导的那一种。要做到零件内多色，得改成按 body 导出 STL 并生成多个 `<visual>`，那会动到已完成验收的 21 link / 24 STL 几何，暂不做。
+**已知取舍**：URDF 的一个 `<visual>` 只能挂一种材质，而导出的是整个 occurrence 合并后的单个 STL，所以一个零件内部的多材质（如 `J3臂_1` 的白 ABS 加强件 + 钢齿轮）只能保留面积占主导的那一种。要做到零件内多色，得改成按 body 导出 STL 并生成多个 `<visual>`，那会动到已完成验收的整机几何（link/STL 数量见 `FACTS.md`），暂不做。
