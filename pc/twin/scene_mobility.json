@@ -1,0 +1,217 @@
+{
+  "schema": "esp_twin_scene_v1",
+  "note": "任务 T 整机移动孪生场景：从 scene.json 派生，保留同一份 Fusion URDF/标定；台面移出车体行程，禁用外部工位相机，车载靶标为世界静止仿真物。",
+  "floor_z": -0.62,
+  "table": {
+    "pos": [
+      5.0,
+      5.0,
+      -0.1
+    ],
+    "half_size": [
+      0.5,
+      0.4,
+      0.02
+    ],
+    "rgba": [
+      0.72,
+      0.69,
+      0.63,
+      1.0
+    ],
+    "source": "任务 T：固定基座场景的桌面移出行程，避免自由底盘与台面穿透"
+  },
+  "robot": {
+    "pos": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "yaw_deg": 0.0,
+    "overview_pos": [
+      0.62,
+      -0.52,
+      0.4
+    ],
+    "overview_xyaxes": [
+      0.7071,
+      0.7071,
+      0.0,
+      -0.2194,
+      0.2194,
+      0.9507
+    ],
+    "overview_fovy": 40.0,
+    "source": "pos 把 base_link 放在台面上（CAD 里 base_link 底面 z=0）；overview 相机是给人看的，不参与标定"
+  },
+  "camera": {
+    "name": "astra",
+    "calibration": "../calibration/astra_pro_plus_060F.json",
+    "pixel_size_m": [
+      0.0036,
+      0.0027
+    ],
+    "active": "cad",
+    "mounts": {
+      "cad": {
+        "link": "astra云台_1_astra_v1_1_Astra_1",
+        "pos_m": [
+          0.0,
+          0.0,
+          0.023
+        ],
+        "quat": [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        "source": "URDF Astra 网格世界 AABB x 最大面距 link 原点 20.9 mm；传感器前移 23 mm 出壳体 2 mm（几何推导，非手眼标定）"
+      },
+      "mast": {
+        "link": "base_link",
+        "pos_m": [
+          0.0,
+          -0.02,
+          0.3
+        ],
+        "quat": [
+          0.640856,
+          0.298836,
+          -0.298836,
+          -0.640856
+        ],
+        "source": "提案（未实施）：立柱 0.30 m、俯 40°。高度/俯角是按「覆盖 r=0.15~0.27 m、z=0~0.35 m 的抓取区」反推的，不是测量值"
+      }
+    }
+  },
+  "servo": {
+    "note": "位置伺服：kp/kv 是孪生用的等效刚度，不是舵机实测参数；堵转力矩按外形型号对应 datasheet（MG996R 11 kg·cm@6V=1.078 N·m，MG90S 1.8 kg·cm@4.8V=0.1765 N·m）。kp 的取值以跟踪误差 < 0.5° 为准，验收脚本会实测。",
+    "joints": {
+      "joint_1": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_1_slave": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_2": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_3": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_4": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5_slave": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_6": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      }
+    }
+  },
+  "objects": [
+    {
+      "name": "landmark_post",
+      "shape": "box",
+      "half_extent": [
+        0.012,
+        0.012,
+        0.24
+      ],
+      "pos": [
+        1.0,
+        0.0,
+        -0.38
+      ],
+      "mass": 0.1,
+      "rgba": [
+        0.35,
+        0.35,
+        0.35,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "source": "assumed：仿真专用立柱，把靶标支撑到地面；仅供任务 T 车载画面核对",
+      "static": true
+    },
+    {
+      "name": "landmark_red",
+      "shape": "box",
+      "half_extent": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "pos": [
+        1.0,
+        0.0,
+        -0.153
+      ],
+      "mass": 0.05,
+      "rgba": [
+        0.95,
+        0.1,
+        0.1,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "source": "assumed：仿真专用世界静止靶标；不冒充实测标定或实物",
+      "static": true
+    }
+  ],
+  "chassis": {
+    "control_period_s": 0.02,
+    "failsafe_ms": 300,
+    "slew_per_tick": 45,
+    "max_duty_per_mille": 850,
+    "v_max_m_s": 0.078,
+    "track_m": 0.13,
+    "deadband": 30,
+    "source": "V_MAX=0.078 m/s（2026-12-06 正对墙前后各 200 mm 闭环标定）、TRACK=0.130 m（同日用户卷尺量履带中心线间距），见 .workbuddy/memory/2026-12-06.md 第 61/65 行；周期/slew/占空比/死区来自 chassis/src/main.rs 与 demo_chassis_odom.py。车头 +X、左 +Y 来自 FACTS.md 与用户 12-06 Fusion 旋转。"
+  },
+  "collision": {
+    "jaw_links": [
+      "夹爪主动齿轮_1",
+      "夹爪从动齿轮_1"
+    ],
+    "note": "CAD 网格互相嵌套（舵机在壳体里、齿轮在夹爪里），机器人自碰撞在 MuJoCo 里必然爆力，因此机器人内部不做碰撞；只保留 机器人与物体 / 夹爪与物体 / 夹爪两指之间 / 物体与物体 的接触。夹爪两指单列一组，否则夹紧时会互相穿透。"
+  },
+  "physics": {
+    "timestep": 0.002
+  },
+  "fixture_cameras": [],
+  "platforms": [],
+  "mobility": {
+    "target": "landmark_red",
+    "source": "GOOSE_ARCHITECTURE.md 5.2 节任务 T；靶标留在世界原位"
+  }
+}

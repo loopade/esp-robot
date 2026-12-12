@@ -188,7 +188,9 @@ class SceneBuilder:
 
     # ---- 世界 ----
     def _object_lines(self, obj):
-        body = ['    <body name="%s" pos="%s"><freejoint/>' % (_escape(obj['name']), _vec(obj['pos'], '%.4f'))]
+        head = '    <body name="%s" pos="%s"' % (_escape(obj['name']), _vec(obj['pos'], '%.4f'))
+        # 任务 T 的靶标必须留在世界原位，不能像可抓物体那样有自由关节并被重力带走。
+        body = [head + ('><freejoint/>' if not obj.get('static', False) else '>')]
         rgba = _vec(obj['rgba'], '%.4f')
         friction = _vec(obj['friction'], '%.4f')
         groups = 'group="0" contype="2" conaffinity="7"'
@@ -241,6 +243,9 @@ class SceneBuilder:
             out.append(self._fixture_camera_line(fixture))
         out.append('    <body name="%s" pos="%s" quat="%s">'
                    % (_escape(self.robot['root']), _vec(base['pos'], '%.4f'), _vec(_yaw_quat(base['yaw_deg']))))
+        # base_link 是底盘本体，必须在世界中有 x/y/yaw 自由度；自由关节的零位即
+        # scene.json 的 robot.pos/yaw。禁止为了“好抓取”把它删掉退化成固定基座。
+        out.append('      <freejoint name="base_freejoint"/>')
         out += self._body_lines(self.robot['root'], 6)
         out.append('    </body>')
         out.append('  </worldbody>')

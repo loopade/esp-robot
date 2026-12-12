@@ -22,7 +22,7 @@
 | 路线 | 用途 | 权威文档 | 状态 |
 |---|---|---|---|
 | RViz2 + ROS 2 观测线 | 产品运行时的三维观测：真实遥测/定位驱动模型显示 | `GOOSE_ARCHITECTURE.md` 第 5.1 节、`DIGITAL_TWIN_NEXT_STEPS.md` | 正式路线，2026-11-29 定调「只用 ROS 2 官方栈、观测端固定在 PC」 |
-| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`），整机能力按任务 T 验收 |
+| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 的整机移动仿真验收 9/9 通过（2026-12-12，`pc/twin/verify_twin_mobility.py`），实机对照仍按第 5.2 节第 4 步执行 |
 
 ### 移动操作与工具契约
 

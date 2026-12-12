@@ -37,10 +37,11 @@ MULTICAST_GROUP = '239.255.42.99'
 TELEMETRY_PORT = 4211
 DISCOVERY_PORT = 4209
 CONTROL_PORT = 8888
+CHASSIS_CONTROL_PORT = 4210
 
 
 class TwinService:
-    def __init__(self, scene=None, port=CONTROL_PORT, physics=True):
+    def __init__(self, scene=None, port=CONTROL_PORT, physics=True, chassis_enabled=True):
         default_scene = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scene.json')
         self.twin = Twin(scene_path=scene or default_scene, physics=physics)
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -51,7 +52,14 @@ class TwinService:
         self.socket.bind(('0.0.0.0', port))
         self.socket.setblocking(False)
         self.port = port
-        self.runtime = TwinRuntime(self.twin, self.socket)
+        self.chassis_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.chassis_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.chassis_socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        self.chassis_socket.bind(('0.0.0.0', CHASSIS_CONTROL_PORT))
+        self.chassis_socket.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                       socket.inet_aton(MULTICAST_GROUP) + socket.inet_aton('0.0.0.0'))
+        self.chassis_socket.setblocking(False)
+        self.runtime = TwinRuntime(self.twin, self.socket, self.chassis_socket, chassis_enabled)
         self.telemetry = None
         self.running = False
         self.last_telemetry_ms = 0.0
@@ -65,8 +73,8 @@ class TwinService:
     # ---- 主循环 ----
     def run(self):
         self.running = True
-        print('twin arm listening on udp://0.0.0.0:%d  (telemetry -> %s:%d)'
-              % (self.port, MULTICAST_GROUP, TELEMETRY_PORT), flush=True)
+        print('twin arm listening on udp://0.0.0.0:%d  chassis on udp://0.0.0.0:%d  enabled=%s'
+              % (self.port, CHASSIS_CONTROL_PORT, self.runtime.chassis_enabled), flush=True)
         period = 0.033
         next_at = time.monotonic()
         try:
@@ -96,6 +104,10 @@ class TwinService:
     def _service_viewer(self):
         self.latest_jpeg = _jpeg(self.twin.overview(640, 480))
         state = dict(self.telemetry or {})
+        state['chassis'] = self.twin.chassis.telemetry()
+        position, yaw = self.twin.base_pose()
+        state['base_pose'] = dict(position=[round(float(v), 4) for v in position],
+                                  yaw_deg=round(float(np.degrees(yaw)), 3))
         state['tracking_error_deg'] = self.twin.tracking_error_deg()
         state['objects'] = {name: [round(float(v), 4) for v in position]
                             for name, position in self.twin.object_poses().items()}
@@ -218,9 +230,12 @@ def main(argv=None):
     parser.add_argument('--view-port', type=int, default=8899)
     parser.add_argument('--scene', default=None)
     parser.add_argument('--no-physics', action='store_true', help='只跑几何与固件逻辑，不做接触/重力')
+    parser.add_argument('--disable-chassis', action='store_true',
+                        help='屏蔽底盘执行：仍收 AUT1，但不驱动车身（任务 T 反证用）')
     args = parser.parse_args(argv)
 
-    service = TwinService(args.scene, args.port, physics=not args.no_physics)
+    service = TwinService(args.scene, args.port, physics=not args.no_physics,
+                          chassis_enabled=not args.disable_chassis)
     server = make_http(service, args.view_port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print('viewer  http://127.0.0.1:%d' % args.view_port, flush=True)

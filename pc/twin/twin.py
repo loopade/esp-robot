@@ -17,6 +17,7 @@ import cv2
 import mujoco
 import numpy as np
 
+import chassis as chassis_mod
 import mjcf
 import plant as plant_mod
 
@@ -36,6 +37,7 @@ class Twin:
             self.scene['camera']['calibration'] if os.path.isabs(self.scene['camera']['calibration'])
             else os.path.normpath(os.path.join(HERE, self.scene['camera']['calibration'])))
         self.plant = plant_mod.ArmPlant()
+        self.chassis = chassis_mod.ChassisPlant(self.scene.get('chassis'))
         self.physics = physics
         self.lock = threading.RLock()
         self._renderers = {}
@@ -46,6 +48,12 @@ class Twin:
             mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)]) for name in self.joint_names}
         self.ctrl_adr = {name: int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, 'servo_' + name))
                          for name in self.plant.joint_positions()}
+        self.base_body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, self.builder.robot['root'])
+        self.base_jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, 'base_freejoint')
+        if self.base_body < 0 or self.base_jid < 0:
+            raise ValueError('整机模型缺少 base_link freejoint，底盘被退化成固定基座')
+        self.base_qa = int(self.model.jnt_qposadr[self.base_jid])
+        self.base_da = int(self.model.jnt_dofadr[self.base_jid])
         self.astra_camera = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, ASTRA)
         self.reset()
 
@@ -54,6 +62,7 @@ class Twin:
         with self.lock:
             mujoco.mj_resetData(self.model, self.data)
             self.plant = plant_mod.ArmPlant()
+            self.chassis = chassis_mod.ChassisPlant(self.scene.get('chassis'))
             self._write_arm()
             mujoco.mj_forward(self.model, self.data)
 
@@ -67,6 +76,22 @@ class Twin:
             if self.ctrl_adr[name] >= 0:
                 self.data.ctrl[self.ctrl_adr[name]] = angle
 
+    def base_pose(self):
+        """车身世界位姿：位置取车身原点，朝向取 +X 车头在地图平面的角度。"""
+        with self.lock:
+            position = self.data.xpos[self.base_body].copy()
+            rotation = self.data.xmat[self.base_body].reshape(3, 3)
+            yaw = float(np.arctan2(rotation[1, 0], rotation[0, 0]))
+            return position, yaw
+
+    def _write_chassis(self):
+        """把底盘固件算出的轮速写进 freejoint 的速度自由度，再由物理引擎积分。"""
+        forward, yaw_rate = self.chassis.body_twist()
+        _, yaw = self.base_pose()
+        linear = np.array([np.cos(yaw) * forward, np.sin(yaw) * forward, 0.0])
+        self.data.qvel[self.base_da:self.base_da + 3] = linear
+        self.data.qvel[self.base_da + 3:self.base_da + 6] = [0.0, 0.0, yaw_rate]
+
     def advance(self, seconds):
         """推进 physics 秒。关节目标取自 plant 当前值，接触与重力在引擎里解。"""
         with self.lock:
@@ -76,6 +101,7 @@ class Twin:
                 return
             steps = max(1, int(round(seconds / self.model.opt.timestep)))
             for _ in range(steps):
+                self._write_chassis()
                 mujoco.mj_step(self.model, self.data)
 
     # ---- 相机 ----
@@ -158,21 +184,38 @@ class TwinRuntime:
     不用 time.time()，避免系统对时打断 400 ms 超时判定。
     """
 
-    def __init__(self, twin, udp_socket=None):
+    def __init__(self, twin, udp_socket=None, chassis_socket=None, chassis_enabled=True):
         self.twin = twin
         self.socket = udp_socket
+        self.chassis_socket = chassis_socket
+        self.chassis_enabled = chassis_enabled
         self.running = False
         self.peer = None
         self.peer_at = 0.0
         self.last_telemetry_ms = 0.0
+        self.last_chassis_ms = None
         self.cycle_ms = 33.0
-        self.stats = dict(cycles=0, goals=0, rejected=0, max_cycle_ms=0.0, tracking_error_deg=0.0)
+        self.stats = dict(cycles=0, goals=0, rejected=0, max_cycle_ms=0.0, tracking_error_deg=0.0,
+                          chassis_packets=0, chassis_ignored=0)
 
     def step_once(self, now_ms):
         """复刻固件 control_loop 的一个周期。"""
         twin = self.twin
         state = twin.plant
         goal_received = False
+        chassis_packets = self.drain_chassis()
+        if not self.chassis_enabled:
+            self.stats['chassis_ignored'] += len(chassis_packets)
+            chassis_packets = []
+        self.stats['chassis_packets'] += len(chassis_packets)
+        if self.last_chassis_ms is None:
+            self.last_chassis_ms = now_ms
+        period = twin.chassis.spec['control_period_s'] * 1000.0
+        used = False
+        while self.last_chassis_ms + period <= now_ms:
+            self.last_chassis_ms += period
+            twin.chassis.tick(self.last_chassis_ms, chassis_packets if not used else [])
+            used = True
         with twin.lock:
             for command in self.drain_commands():
                 goal_received = self._apply(command) or goal_received
@@ -204,6 +247,21 @@ class TwinRuntime:
                 self.peer = peer
                 self.peer_at = time.monotonic()
                 out.append(command)
+        return out
+
+    def drain_chassis(self):
+        """收 4210 的 AUT1 原始字节；解析规则与 chassis/src/main.rs 同源。"""
+        if self.chassis_socket is None:
+            return []
+        out = []
+        while True:
+            try:
+                payload, _peer = self.chassis_socket.recvfrom(64)
+            except BlockingIOError:
+                return out
+            except (ConnectionResetError, ConnectionAbortedError):
+                return out
+            out.append(payload)
         return out
 
     def peer_fresh(self, max_age_s=10.0):

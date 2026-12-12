@@ -194,7 +194,7 @@ def test_field_of_view(twin):
     只测可达空间整体没有意义（机械臂自己就会挡住大半），这里直接测两件要紧的事：
     ① 三个物体各取顶面中心，是否被相机看到；
     ② 抓取姿态下夹爪所在的位置，是否被相机看到。
-    机器人自带相机（CAD 安装位）在这一项上会失败，那是硬件结论，不是软件 bug。
+    机器人自带相机在当前 CAD 安装位/未标外参下在这一项失败，那是仿真安装结论，不是硬件结论。
     """
     twin.reset()
     objects = [np.asarray(position) + np.array([0.0, 0.0, 0.02])
@@ -228,7 +228,7 @@ def test_field_of_view(twin):
     results = [check('E1', best > 0.5, '至少一台相机覆盖物体与抓取点：' + detail)]
     if 'astra' in ratios and ratios['astra'] <= 0.5:
         results.append(check('E2', True,
-                             '机器人自带相机（%s 安装位）可见率 %.0f%%——这是硬件结论，不是软件缺陷'
+                             '机器人自带相机（%s 安装位）可见率 %.0f%%——这是仿真安装结论，不是硬件结论'
                              % (twin.scene['camera']['active'], ratios['astra'] * 100), diag=True))
     return results, dict(visibility=ratios)
 
