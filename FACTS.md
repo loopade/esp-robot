@@ -22,7 +22,7 @@
 | 路线 | 用途 | 权威文档 | 状态 |
 |---|---|---|---|
 | RViz2 + ROS 2 观测线 | 产品运行时的三维观测：真实遥测/定位驱动模型显示 | `GOOSE_ARCHITECTURE.md` 第 5.1 节、`DIGITAL_TWIN_NEXT_STEPS.md` | 正式路线，2026-11-29 定调「只用 ROS 2 官方栈、观测端固定在 PC」 |
-| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 9/9（2026-12-12，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 13/13。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Astra 车载相机相对底盘固定、不随臂关节动，`scene.json` 的鹅头俯视位为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
+| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 9/9（2026-12-12，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 13/13。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Fusion 导出器嵌套件相机位姿已修复（`fusion360-urdf-ros2` 的 `af4a8c4`，`world_matrix()` 用 `transform2`），正式路径 xacro 中 Astra link 在 base 上方 10.9 cm；Astra 车载相机相对底盘固定、不随臂关节动，两个场景的安装位仍为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
 
 ### 移动操作与工具契约
 
