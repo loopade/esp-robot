@@ -19,9 +19,14 @@ GOAL_TIMEOUT_MS = 400.0
 AUTO_SAVE_IDLE_MS = 60000.0
 AUTO_SAVE_EPSILON_DEG = 0.5
 
-# arm/src/arm.rs 的 ARM_CONFIG，全部 direction_signs=+1、offset=90°。
-DEFAULT_MIN_DEG = [-90.0, -90.0, -90.0, -90.0, -90.0, 0.0]
-DEFAULT_MAX_DEG = [90.0, 90.0, 90.0, 90.0, 90.0, 28.0]
+# 仿真侧限位按 URDF 机械真值收紧，不照搬固件默认（2026-12-12 主人拍板）。
+# 固件 arm/src/arm.rs 的 ARM_CONFIG 是 [-90,-90,...,0]…[90,...,28]，比 URDF 宽松：
+#   J2 固件 -90 / URDF -45；J5 固件 +90 / URDF +15；J6 固件 0…+28 / URDF -28…0（符号相反）。
+# 固件允许下发 URDF 认为越限的姿态；孪生若照抄会把真机到不了的动作判成成功。
+# J6 的符号冲突尚无实物结论，暂锁 0°（既不按固件 +28 也不按 URDF -28），待实测后解锁。
+# 出处：机械臂.xacro 的 <limit>；arm/src/arm.rs ARM_CONFIG；GOOSE_ARCHITECTURE.md 待实测项。
+DEFAULT_MIN_DEG = [-90.0, -45.0, -90.0, -90.0, -90.0, 0.0]
+DEFAULT_MAX_DEG = [90.0, 90.0, 90.0, 90.0, 15.0, 0.0]
 HOME_DEG = [0.0] * JOINT_COUNT
 
 # 机械耦合：URDF 里的从动轴由主动轴按 multiplier 带动，固件不单独下发它们。

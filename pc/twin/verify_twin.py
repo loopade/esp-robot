@@ -67,7 +67,7 @@ def test_protocol(twin):
     runtime_plant.enabled = True
     runtime_plant.apply_goal([200.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     results.append(check('A4', abs(runtime_plant.target_deg[0] - 90.0) < 1e-9,
-                         '超限目标被夹到固件限位 90°（实际 %.1f°）' % runtime_plant.target_deg[0]))
+                         '超限目标被夹到 J1 限位 90°（实际 %.1f°）' % runtime_plant.target_deg[0]))
 
     # 目标超时：400 ms 没有新目标就在半途冻结（不是把剩余轨迹走完）
     plant = ArmPlant(now_ms=0.0)
