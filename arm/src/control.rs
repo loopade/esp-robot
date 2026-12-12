@@ -58,6 +58,56 @@ impl Events {
     }
 }
 
+/// 读取 NVS 姿态。旧固件只存 5 个 f32，新增关节用配置默认值补齐，
+/// 避免改关节数后丢失已标定的上电姿态。
+fn load_startup_pose(nvs: &EspNvs<esp_idf_svc::nvs::NvsDefault>) -> (bool, [f32; JOINT_COUNT]) {
+    let mut blob = [0_u8; JOINT_COUNT * 4];
+    match nvs.get_blob("startup", &mut blob) {
+        Ok(Some(data)) if data.len() >= 4 && data.len() % 4 == 0 => {
+            let mut pose = ARM_CONFIG.home_position_deg;
+            for (value, chunk) in pose.iter_mut().zip(data.chunks_exact(4)) {
+                *value = f32::from_le_bytes(chunk.try_into().unwrap());
+            }
+            if pose.iter().all(|value| value.is_finite()) {
+                return (true, pose);
+            }
+        }
+        _ => {}
+    }
+    (false, ARM_CONFIG.home_position_deg)
+}
+
+/// 读取 NVS 限位。兼容旧的 5 关节 blob；未覆盖的关节沿用配置默认值。
+fn load_joint_limits(
+    nvs: &EspNvs<esp_idf_svc::nvs::NvsDefault>,
+) -> ([f32; JOINT_COUNT], [f32; JOINT_COUNT]) {
+    let mut blob = [0_u8; JOINT_COUNT * 8];
+    if let Ok(Some(data)) = nvs.get_blob("joint_limits", &mut blob) {
+        if data.len() >= 8 && data.len() % 8 == 0 {
+            let stored_count = data.len() / 8;
+            let max_offset = data.len() / 2;
+            let mut minimum = ARM_CONFIG.min_angle_deg;
+            let mut maximum = ARM_CONFIG.max_angle_deg;
+            for i in 0..stored_count.min(JOINT_COUNT) {
+                minimum[i] = f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+                maximum[i] = f32::from_le_bytes(
+                    data[max_offset + i * 4..max_offset + i * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                );
+            }
+            if minimum
+                .iter()
+                .zip(maximum.iter())
+                .all(|(low, high)| low.is_finite() && high.is_finite() && low < high)
+            {
+                return (minimum, maximum);
+            }
+        }
+    }
+    (ARM_CONFIG.min_angle_deg, ARM_CONFIG.max_angle_deg)
+}
+
 pub async fn run(
     nvs_partition: EspDefaultNvsPartition,
     i2c0: esp_idf_hal::i2c::I2C0,
@@ -72,36 +122,14 @@ pub async fn run(
 
     let nvs = EspNvs::new(nvs_partition, "arm_pose", true)
         .context("failed to open arm pose NVS namespace")?;
-    let mut startup_pose = [0.0_f32; JOINT_COUNT];
-    let mut stored_pose = [0_u8; JOINT_COUNT * 4];
-    let calibrated = match nvs.get_blob("startup", &mut stored_pose) {
-        Ok(Some(blob)) if blob.len() == JOINT_COUNT * 4 => {
-            for (index, chunk) in blob.chunks_exact(4).enumerate() {
-                startup_pose[index] = f32::from_le_bytes(chunk.try_into().unwrap());
-            }
-            startup_pose.iter().all(|value| value.is_finite())
-        }
-        _ => false,
-    };
+    let (calibrated, startup_pose) = load_startup_pose(&nvs);
     if calibrated {
         log::info!("loaded saved startup arm pose: {:?}", startup_pose);
     } else {
-        startup_pose = ARM_CONFIG.home_position_deg;
         log::info!("no saved startup arm pose; using configured home pose");
     }
 
-    let mut minimum = ARM_CONFIG.min_angle_deg;
-    let mut maximum = ARM_CONFIG.max_angle_deg;
-    let mut stored_limits = [0_u8; JOINT_COUNT * 8];
-    if let Ok(Some(blob)) = nvs.get_blob("joint_limits", &mut stored_limits) {
-        if blob.len() == JOINT_COUNT * 8 {
-            for i in 0..JOINT_COUNT {
-                minimum[i] = f32::from_le_bytes(blob[i * 4..i * 4 + 4].try_into().unwrap());
-                let offset = JOINT_COUNT * 4 + i * 4;
-                maximum[i] = f32::from_le_bytes(blob[offset..offset + 4].try_into().unwrap());
-            }
-        }
-    }
+    let (minimum, maximum) = load_joint_limits(&nvs);
     let mut state = SharedArmState::new(&ARM_CONFIG, startup_pose, calibrated);
     let _ = state.set_joint_limits(minimum, maximum);
     let socket = UdpSocket::bind(UDP_BIND_ADDR)

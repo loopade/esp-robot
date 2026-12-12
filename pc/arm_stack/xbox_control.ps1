@@ -64,11 +64,11 @@ $BaseJointRatesDegPerSec = @{
     5 = 28.0
 }
 
-$JointNames = @("base", "shoulder", "elbow", "wrist_pitch", "wrist_rotate")
-$TargetMinDeg = @(-90.0, -90.0, -90.0, -90.0, -90.0)
-$TargetMaxDeg = @(90.0, 90.0, 90.0, 90.0, 90.0)
-$JointSoftLimitActive = @($false, $false, $false, $false, $false)
-$script:positions = [double[]]@(0, 0, 0, 0, 0)
+$JointNames = @("base", "shoulder", "elbow", "wrist_pitch", "wrist_rotate", "camera_pitch")
+$TargetMinDeg = @(-90.0, -90.0, -90.0, -90.0, -90.0, 0.0)
+$TargetMaxDeg = @(90.0, 90.0, 90.0, 90.0, 90.0, 28.0)
+$JointSoftLimitActive = @($false, $false, $false, $false, $false, $false)
+$script:positions = [double[]]@(0, 0, 0, 0, 0, 0)
 
 function Get-ControlState {
     Invoke-RestMethod -Uri "$ControlCenterUrl/api/state" -Method Get -TimeoutSec 2
@@ -228,8 +228,9 @@ function Publish-SpeedScale {
 
 function Get-CurrentJointState {
     $state = Get-ControlState
-    $angles = $state.telemetry.current_deg
-    if ($angles -and $angles.Count -ge 5) { return [double[]]@($angles | Select-Object -First 5 | ForEach-Object { [double]$_ }) }
+    # 网关把臂遥测单独放在 arm 字段，底盘 telemetry 里没有 current_deg。
+    $angles = $state.arm.current_deg
+    if ($angles -and $angles.Count -ge 6) { return [double[]]@($angles | Select-Object -First 6 | ForEach-Object { [double]$_ }) }
     return [double[]]@($script:positions)
 }
 
@@ -238,18 +239,18 @@ function Get-TargetState {
     $arm = @($state.devices | Where-Object { $_.device -eq 'arm' -or $_.control_port -eq 8888 } | Select-Object -First 1)
     if (-not $arm -or -not $arm[0].peer) { throw 'No arm discovered by control center yet.' }
     $script:ArmHost = [string]$arm[0].peer
-    $payload = $state.telemetry
+    $payload = $state.arm
     if ($payload) {
         if ($payload.min_angle_deg -and $payload.max_angle_deg) {
             $script:TargetMinDeg = @($payload.min_angle_deg | ForEach-Object { [double]$_ })
             $script:TargetMaxDeg = @($payload.max_angle_deg | ForEach-Object { [double]$_ })
         }
-        if ($payload.target_deg -and $payload.target_deg.Count -ge 5) {
-            $script:positions = [double[]]@($payload.target_deg | Select-Object -First 5 | ForEach-Object { [double]$_ })
+        if ($payload.target_deg -and $payload.target_deg.Count -ge 6) {
+            $script:positions = [double[]]@($payload.target_deg | Select-Object -First 6 | ForEach-Object { [double]$_ })
         }
     }
-    if ($script:positions.Count -ne 5) {
-        throw ("Expected 5 arm joint positions, received {0}." -f $script:positions.Count)
+    if ($script:positions.Count -ne 6) {
+        throw ("Expected 6 arm joint positions, received {0}." -f $script:positions.Count)
     }
     return @{ positions_deg = [double[]]@($script:positions); target_min_deg = $TargetMinDeg; target_max_deg = $TargetMaxDeg }
 }
@@ -278,7 +279,7 @@ function Send-Goal {
     param([double[]]$Positions)
 
     Clamp-JointPositions -Positions $Positions
-    $radians = @($Positions | Select-Object -First 5 | ForEach-Object { [Math]::Round($_ * [Math]::PI / 180.0, 5) })
+    $radians = @($Positions | Select-Object -First 6 | ForEach-Object { [Math]::Round($_ * [Math]::PI / 180.0, 5) })
     $null = Invoke-ControlPost -Path "/api/arm" -Body @{ host = $script:ArmHost; position = $radians; speed_scale = $script:EffectiveSpeedScale }
     return [double[]]@($Positions)
 }
@@ -325,7 +326,7 @@ $PrecisionScale = Clamp-Range -Value $PrecisionScale -Minimum 0.2 -Maximum 0.8
 $PrecisionMode = $false
 $ArmAvailable = $false
 $ArmRetryAt = [datetime]::MinValue
-$positions = [double[]]@(0, 0, 0, 0, 0)
+$positions = [double[]]@(0, 0, 0, 0, 0, 0)
 $LastSentPositions = $null
 $EffectiveSpeedScale = Get-EffectiveSpeedScale -BaseSpeedScale $SpeedScale -PrecisionMode $PrecisionMode -PrecisionScale $PrecisionScale
 try {

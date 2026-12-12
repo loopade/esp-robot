@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-pub const JOINT_COUNT: usize = 5;
+pub const JOINT_COUNT: usize = 6;
 const CONTROL_PERIOD_SEC: f32 = 1.0 / 30.0;
 const BASE_MAX_STEP_DEG: f32 = 0.8;
 // 100% means a useful 24 deg/s; 300% reaches 72 deg/s.
@@ -25,20 +25,22 @@ pub struct ArmConfig {
 }
 
 pub const ARM_CONFIG: ArmConfig = ArmConfig {
-    servo_channels: [0, 1, 2, 3, 4],
-    home_position_deg: [0.0, 0.0, 0.0, 0.0, 0.0],
-    // 实车实测（2026-11-29，项目主人通电确认）：五个关节统一是「URDF/Fusion 正方向
-    // = 舵机角度增大」。初版这里给 J1/J2 写了 -1，那只是初始化项目时的推测、从未
-    // 实测，结果实车 J1/J2 与 Fusion 相反、J3/J4/J5 一致。全部取 +1。
+    servo_channels: [0, 1, 2, 3, 4, 5],
+    home_position_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    // 实车实测（2026-11-29，项目主人通电确认）：五个机械臂关节统一是「URDF/Fusion
+    // 正方向 = 舵机角度增大」。初版这里给 J1/J2 写了 -1，那只是初始化项目时的推测、
+    // 从未实测，结果实车 J1/J2 与 Fusion 相反、J3/J4/J5 一致。全部取 +1。
+    // 2026-12-06 新增的云台关节沿用同一约定（角度增大 = 低头）。
     // 翻转只改运动方向：joint 0° 仍映射到 offset=90°，所以使能时保持上电姿态不受影响。
-    direction_signs: [1.0, 1.0, 1.0, 1.0, 1.0],
-    angle_offsets_deg: [90.0, 90.0, 90.0, 90.0, 90.0],
-    min_angle_deg: [-90.0, -90.0, -90.0, -90.0, -90.0],
-    max_angle_deg: [90.0, 90.0, 90.0, 90.0, 90.0],
-    servo_min_deg: [0.0, 0.0, 0.0, 0.0, 0.0],
-    servo_max_deg: [180.0, 180.0, 180.0, 180.0, 180.0],
-    servo_pulse_min_us: [500.0, 500.0, 500.0, 500.0, 500.0],
-    servo_pulse_max_us: [2500.0, 2500.0, 2500.0, 2500.0, 2500.0],
+    direction_signs: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    angle_offsets_deg: [90.0, 90.0, 90.0, 90.0, 90.0, 90.0],
+    // joint_6 = 摄像头云台俯仰，机械限位 0~28°。网页可经 set_joint_limits 覆盖。
+    min_angle_deg: [-90.0, -90.0, -90.0, -90.0, -90.0, 0.0],
+    max_angle_deg: [90.0, 90.0, 90.0, 90.0, 90.0, 28.0],
+    servo_min_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    servo_max_deg: [180.0, 180.0, 180.0, 180.0, 180.0, 180.0],
+    servo_pulse_min_us: [500.0, 500.0, 500.0, 500.0, 500.0, 500.0],
+    servo_pulse_max_us: [2500.0, 2500.0, 2500.0, 2500.0, 2500.0, 2500.0],
     fixed_output_channels: [12],
     fixed_output_angles_deg: [90.0],
 };

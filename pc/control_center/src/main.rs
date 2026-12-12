@@ -21,6 +21,8 @@ const FIRMWARE_BIND: &str = "0.0.0.0:8081";
 const FIRMWARE_IMAGE: &str = "A:/ct/tracked-chassis.bin";
 const FIRMWARE_ELF: &str = "A:/ct/xtensa-esp32-espidf/release/tracked-chassis";
 const OTA_COMMAND_PORT: u16 = 4220;
+/// 与 arm/src/arm.rs 的 JOINT_COUNT 保持一致：第 6 轴是摄像头云台俯仰。
+const ARM_JOINT_COUNT: usize = 6;
 const PERIOD: Duration = Duration::from_millis(20);
 const DEADMAN: Duration = Duration::from_millis(350);
 const INDEX_HTML: &str = include_str!("../web/index.html");
@@ -109,9 +111,9 @@ fn drive(left: i16, right: i16, seconds: f32) -> io::Result<()> {
 }
 
 fn arm_goal(host: &str, positions_deg: &[f32]) -> io::Result<()> {
-    if positions_deg.len() != 5 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "arm requires 5 joint angles")); }
+    if positions_deg.len() != ARM_JOINT_COUNT { return Err(io::Error::new(io::ErrorKind::InvalidInput, "arm requires 6 joint angles")); }
     let socket = UdpSocket::bind("0.0.0.0:0")?;
-    let names: Vec<String> = (1..=5).map(|i| format!("joint_{i}")).collect();
+    let names: Vec<String> = (1..=ARM_JOINT_COUNT).map(|i| format!("joint_{i}")).collect();
     let position: Vec<f32> = positions_deg.iter().map(|value| value.to_radians()).collect();
     let payload = json!({"type": "joint_goal", "name": names, "position": position});
     socket.send_to(payload.to_string().as_bytes(), format!("{host}:8888"))?;
@@ -464,8 +466,8 @@ fn web() -> io::Result<()> {
                 let mut body = String::new();
                 let parsed = request.as_reader().take(4096).read_to_string(&mut body).ok().and_then(|_| serde_json::from_str::<Value>(&body).ok());
                 if let Some(value) = parsed { if let (Some(host), Some(position)) = (value.get("host").and_then(Value::as_str), value.get("position").and_then(Value::as_array)) {
-                    let valid = position.len() == 5 && position.iter().all(|v| v.as_f64().map(|n| n.is_finite()).unwrap_or(false));
-                    if !valid { let _ = request.respond(json_response(json!({"ok":false,"error":"position must contain five finite numbers"})).with_status_code(StatusCode(400))); continue; }
+                    let valid = position.len() == ARM_JOINT_COUNT && position.iter().all(|v| v.as_f64().map(|n| n.is_finite()).unwrap_or(false));
+                    if !valid { let _ = request.respond(json_response(json!({"ok":false,"error":"position must contain six finite numbers"})).with_status_code(StatusCode(400))); continue; }
                     let payload = json!({"type":"set_startup_pose","position":position});
                     match UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.send_to(payload.to_string().as_bytes(), format!("{host}:8888"))) {
                         Ok(_) => { let _ = request.respond(json_response(json!({"ok":true}))); }
@@ -477,8 +479,8 @@ fn web() -> io::Result<()> {
                 let mut body = String::new();
                 let parsed = request.as_reader().take(4096).read_to_string(&mut body).ok().and_then(|_| serde_json::from_str::<Value>(&body).ok());
                 if let Some(value) = parsed { if let (Some(host), Some(minimum), Some(maximum)) = (value.get("host").and_then(Value::as_str), value.get("min_deg").and_then(Value::as_array), value.get("max_deg").and_then(Value::as_array)) {
-                    let valid = minimum.len() == 5 && maximum.len() == 5 && minimum.iter().zip(maximum.iter()).all(|(a,b)| a.as_f64().zip(b.as_f64()).map(|(a,b)| a.is_finite() && b.is_finite() && a < b).unwrap_or(false));
-                    if !valid { let _ = request.respond(json_response(json!({"ok":false,"error":"five valid min/max pairs required"})).with_status_code(StatusCode(400))); continue; }
+                    let valid = minimum.len() == ARM_JOINT_COUNT && maximum.len() == ARM_JOINT_COUNT && minimum.iter().zip(maximum.iter()).all(|(a,b)| a.as_f64().zip(b.as_f64()).map(|(a,b)| a.is_finite() && b.is_finite() && a < b).unwrap_or(false));
+                    if !valid { let _ = request.respond(json_response(json!({"ok":false,"error":"six valid min/max pairs required"})).with_status_code(StatusCode(400))); continue; }
                     let payload = json!({"type":"set_joint_limits","min_deg":minimum,"max_deg":maximum});
                     match UdpSocket::bind("0.0.0.0:0").and_then(|socket| socket.send_to(payload.to_string().as_bytes(), format!("{host}:8888"))) {
                         Ok(_) => { let _ = request.respond(json_response(json!({"ok":true}))); }
@@ -517,23 +519,24 @@ fn web() -> io::Result<()> {
                     );
                     continue;
                 };
-                let valid = position.len() == 5
+                let valid = position.len() == ARM_JOINT_COUNT
                     && position
                         .iter()
                         .all(|value| value.as_f64().map(f64::is_finite).unwrap_or(false));
                 if !valid {
                     let _ = request.respond(
                         json_response(
-                            json!({"ok":false,"error":"position must contain five finite numbers"}),
+                            json!({"ok":false,"error":"position must contain six finite numbers"}),
                         )
                         .with_status_code(StatusCode(400)),
                     );
                     continue;
                 }
 
+                let names: Vec<String> = (1..=ARM_JOINT_COUNT).map(|i| format!("joint_{i}")).collect();
                 let payload = json!({
                     "type": "joint_goal",
-                    "name": ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5"],
+                    "name": names,
                     "position": position,
                     "speed_scale": speed_scale,
                 });
@@ -603,9 +606,9 @@ fn main() -> io::Result<()> {
             args[3].parse().expect("right must be -1000..1000"),
             args[4].parse().expect("seconds must be numeric"),
         ),
-        Some("arm") if args.len() == 8 => arm_goal(&args[2], &args[3..8].iter().map(|v| v.parse().expect("joint angle must be numeric")).collect::<Vec<f32>>()),
+        Some("arm") if args.len() == 3 + ARM_JOINT_COUNT => arm_goal(&args[2], &args[3..].iter().map(|v| v.parse().expect("joint angle must be numeric")).collect::<Vec<f32>>()),
         _ => {
-            eprintln!("Usage:\n  robot-control-center web\n  robot-control-center monitor\n  robot-control-center drive LEFT RIGHT SECONDS\n  robot-control-center arm HOST J1 J2 J3 J4 J5");
+            eprintln!("Usage:\n  robot-control-center web\n  robot-control-center monitor\n  robot-control-center drive LEFT RIGHT SECONDS\n  robot-control-center arm HOST J1 J2 J3 J4 J5 J6");
             Ok(())
         }
     }
