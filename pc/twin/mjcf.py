@@ -78,9 +78,13 @@ def load_calibration(path=DEFAULT_CALIB):
 
 class SceneBuilder:
     def __init__(self, scene_path=DEFAULT_SCENE, urdf_path=DEFAULT_URDF, meshes_dir=DEFAULT_MESHES,
-                 mount=None):
+                 mount=None, drop_objects=False):
         with open(scene_path, 'r', encoding='utf-8') as handle:
             self.scene = json.load(handle)
+        if drop_objects:
+            # 镜像真机时，场景里的仿真物体并不存在于现场；留着只会显示成一个
+            # 现场没有的方块。物体要等测出现场位置后再按实测放回场景。
+            self.scene['objects'] = []
         if mount:
             if mount not in self.scene['camera']['mounts']:
                 raise ValueError('未知相机安装位 %s，可选 %s'

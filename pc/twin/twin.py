@@ -27,8 +27,8 @@ OVERVIEW = 'overview'
 
 
 class Twin:
-    def __init__(self, scene_path=mjcf.DEFAULT_SCENE, physics=True, mount=None):
-        self.builder = mjcf.SceneBuilder(scene_path, mount=mount)
+    def __init__(self, scene_path=mjcf.DEFAULT_SCENE, physics=True, mount=None, drop_objects=False):
+        self.builder = mjcf.SceneBuilder(scene_path, mount=mount, drop_objects=drop_objects)
         self.xml = self.builder.build()
         self.model = mujoco.MjModel.from_xml_string(self.xml)
         self.data = mujoco.MjData(self.model)

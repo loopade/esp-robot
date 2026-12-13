@@ -112,6 +112,23 @@ class ArmPlant:
         self.holding = False
         return cancelled
 
+    def mirror_to(self, positions_deg, min_deg=None, max_deg=None):
+        """镜像真机上报的姿态：直接采用，不夹限位、不走运动规划。
+
+        只给「孪生当显示器」用（server.py --mirror-from）。不能走 apply_goal：
+        真机限位与仿真 URDF 限位不是一回事（真机 J1 只有 ±20°、J2 下限 −90°，
+        URDF 是 ±90° / −45°），按仿真限位夹一次，真机在范围内的姿态会被显示成
+        另一个姿态——这正是「孪生状态对不上」的一种。
+        """
+        self.current_deg = [float(v) for v in positions_deg]
+        self.target_deg = list(self.current_deg)
+        self.plan = None
+        self.last_goal_ms = None
+        self.holding = False
+        if min_deg is not None and max_deg is not None:
+            self.min_deg = [float(v) for v in min_deg]
+            self.max_deg = [float(v) for v in max_deg]
+
     def apply_goal(self, positions_deg, speed_scale=None):
         """未使能时拒收并计数；与固件一样，重复目标不重启轨迹。"""
         if not self.enabled:

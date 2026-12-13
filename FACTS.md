@@ -9,7 +9,7 @@
 | 契约 | 出处 |
 |---|---|
 | 整机是履带移动机器人；`base_link` = 底盘本体（不是固定基座），有 x/y/yaw 自由度 | `chassis/README.md`、`TWIN_ASSETS.md`、`GOOSE_ARCHITECTURE.md` 第 1 节 |
-| 机械臂不是五轴：J1/J2/J3 定位置，J4 滚转，J5 夹爪（mimic），J6 云台俯仰；笛卡尔接口只能 `move(x,y,z,roll)` | `GOOSE_ARCHITECTURE.md` 第 2 节（CH0–5/CH5=joint_6）、第 8.1 节（`look` 转云台）、`arm/src/` |
+| 机械臂不是五轴：J1/J2/J3 定位置，J4 滚转，J5 夹爪（mimic），J6 **相机**云台俯仰（Astra 相机挂在它下面）；笛卡尔接口只能 `move(x,y,z,roll)` | `GOOSE_ARCHITECTURE.md` 第 2 节（CH0–5/CH5=joint_6）、第 8.1 节（`look` 转云台）、`arm/src/` |
 | 整机 URDF = **24 link / 23 joint / 24 STL**，根 `base_link`；2026-12-12 新增 `astra云台_1_*` 四 link、joint_6 与两个刚性关节。旧「21 link / 20 joint」是 11-29 导出快照，已作废，其他地方一律引用本条 | 实测 `D:/OneDrive/Design/3D/机械臂/ros2/arm_description/urdf/机械臂.xacro`（grep `<link`/`<joint` 得 24/23）、`verify_twin.py` 13/13、`.workbuddy/memory/2026-12-12.md` |
 | 零位 = 大臂竖直朝上，**不加偏置**；`joint_2=+90°` 才是水平 | 项目主人实物通电确认，`.workbuddy/memory/2026-11-29.md` 第 45 行 |
 | mimic：`joint_1_slave←joint_1×−1`、`joint_5_slave←joint_5×−1`；真正带动臂的是从动轴 | URDF、IK 实测 |
@@ -22,7 +22,7 @@
 | 路线 | 用途 | 权威文档 | 状态 |
 |---|---|---|---|
 | RViz2 + ROS 2 观测线 | 产品运行时的三维观测：真实遥测/定位驱动模型显示 | `GOOSE_ARCHITECTURE.md` 第 5.1 节、`DIGITAL_TWIN_NEXT_STEPS.md` | 正式路线，2026-11-29 定调「只用 ROS 2 官方栈、观测端固定在 PC」 |
-| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 9/9（2026-12-12，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 15/15（F 组判到位后稳态误差，瞬态滞后记 DIAG）。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Fusion 导出器嵌套件相机位姿已修复（`fusion360-urdf-ros2` 的 `af4a8c4`，`world_matrix()` 用 `transform2`），正式路径 xacro 中 Astra link 在 base 上方 10.9 cm；Astra 车载相机相对底盘固定、不随臂关节动，两个场景的安装位仍为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
+| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 9/9（2026-12-12，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 15/15（F 组判到位后稳态误差，瞬态滞后记 DIAG）。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Fusion 导出器嵌套件相机位姿已修复（`fusion360-urdf-ros2` 的 `af4a8c4`，`world_matrix()` 用 `transform2`），正式路径 xacro 中 Astra link 在 base 上方 10.9 cm；**Astra 相机挂在 `joint_6`（相机云台俯仰）下面**，随 J6 俯仰（URDF 限位 −28°…0°），不随 J1–J5；两个场景的相机安装位仍为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
 | 孪生建模债（已知未修） | `joint_1`（电机齿轮）与 `joint_1_slave`（中心轴，真正带动整臂）各挂一个位置伺服、二者之间无 gear/equality 约束，齿轮网格接触互相顶 → 瞬态滞后约 49°、2.4 s 才到位；`joint_5_slave` 同理。理想做法：为 mimic 生成 equality 约束并排除齿轮对碰撞。 | `pc/twin/verify_twin.py` 的 F3 DIAG 实测、`pc/twin/mjcf.py` 的 `_actuator_lines` |
 
 ### 移动操作与工具契约

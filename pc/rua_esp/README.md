@@ -39,11 +39,28 @@ episode 生灭、孪生场景由启动参数固定——三件事都不能在一
 「左对话 + 右实时视频」的右路画面就是 8891 / 8890 的逐工具图像时间线；聚合度
 由策略决定：每个 waypoint 一次工具调用即出一帧，把整串塞进一次调用只出末帧。
 
+## 真机时的右侧实时画面（`live_view.py`）
+
+```bash
+python pc/twin/server.py --scene pc/twin/scene_goose.json --view-port 8899 --mirror-from <真机IP>
+python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
+```
+
+`live_view.py` 把三路**持续出帧**的流汇到一页（端口 8892）：孪生总览（代理 8899
+的 `/stream.mjpg`）、上帝视角（0401 OpenNI 彩色）、第一人称（鹅头 UVC 彩色，即挂在
+`joint_6` 上的那台 Astra）。抓取执行时边跑边看，不靠逐工具截图、不靠事后回放。
+真实相机由本进程独占采集（OpenNI/UVC 设备独占），所以**只能有一个 live_view 实例**；
+强杀后句柄会滞留，重启前先杀干净并等 2~3 s。OpenNI 运行库目录用 `OPENNI_DIR` 覆盖。
+
+`--mirror-from` 让孪生只当显示器：跟随真机遥测姿态、不夹仿真限位、不收指令、不发
+遥测/hello（否则组播里会有两台设备发 `joint_state`，读遥测的一方会拿到矛盾姿态），
+并去掉现场并不存在的仿真物体。
+
 ## 文件职责
 
 | 文件 | 职责 | 注意 |
 |---|---|---|
-| `arm_link.py` | UDP 客户端：100 ms 续发、遥测、等到位 | 只认 host，不认来源；真机/孪生同一份 |
+| `arm_link.py` | UDP 客户端：100 ms 续发、遥测、等到位 | 真机额外听遥测组播并按来源 IP 过滤（固件只在收到 `joint_goal` 后才记对端，只发 `enable` 收不到单播遥测）；`move_to(settle_s=)` 给开环舵机留静置 |
 | `backend.py` | 框架 `EnvironmentBackend` 适配：状态、校验、单步执行、回执、观测、结单 | `task_success` 恒 `None`，理由见下 |
 | `camera.py` | 相机源：孪生 HTTP RGB-D 与真机 Astra 同一返回结构 | 相机名必须进 URL，否则静默换相机 |
 | `serve.py` | 启动框架环境服务 | 一般由 `grasp_demo.py` 编排，不必手起 |
@@ -54,6 +71,7 @@ episode 生灭、孪生场景由启动参数固定——三件事都不能在一
 | `rua_integrations/esp_robot/` | 框架 integration 注册 + `move_joints` 工具 | 需 `install_integration.py` 装进 site-packages |
 | `install_integration.py` | 把 integration 复制到框架安装目录（幂等，`--check` 只比对） | 框架无 entry-point 扫描，只能放这里 |
 | `verify_adapter.py` | 适配层验收：backend 直调 + 框架 `EnvironmentService` 真实链路 | 需孪生在跑 |
+| `live_view.py` | 三路实时画面汇聚（8892）：孪生总览 + 上帝视角 0401 + 第一人称鹅头 | 独占真实相机，只能单实例；见上节 |
 
 `runs/` 是运行时产物（episode 目录、日志、策略摘要、验收报告），不入库。
 

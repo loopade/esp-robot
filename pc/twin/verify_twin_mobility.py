@@ -175,15 +175,16 @@ def main():
     gripper_shift = np.linalg.norm((end_gripper - start_gripper)[:2] - (parked_pos - start_pos)[:2])
     results.append(check('T5', gripper_shift < 0.02,
                          '夹爪随车平移与车身位移差 %.4f m（阈值 0.02）' % gripper_shift))
-    # 相机相对底盘固定（挂在 Astra link，不随任何臂关节动）；它的世界朝向随底盘 yaw 变。
+    # 本场景把相机挂在 base_link（等价于 J6 锁 0°），所以它的世界朝向只随底盘 yaw 变。
     # 旧版此项下发 joint_6=15° 并把前一步转向残留的 26.63° 记成云台效果——那是假验证。
-    # joint_6 是臂末端云台、不带动相机，且 URDF(-28…0) 与固件(0…+28) 符号冲突、仿真已锁 0，
-    # 不能拿它声明车载相机的能力。改为核对相机朝向变化等于底盘 yaw 变化。
+    # 真机相机确实挂在 joint_6 上（见 pc/twin/README.md），但本场景的 mount 不跟 J6，
+    # 且 URDF(-28…0) 与固件(0…+28) 符号冲突、仿真已锁 0，不能拿它声明车载相机的俯仰能力。
+    # 故此项只核对「相机朝向变化等于底盘 yaw 变化」。
     end_camera_direction = rig.twin.capture('astra')['T_world_from_optical'][:3, 2]
     tilt = angle_between(start_camera_direction, end_camera_direction)
     expected = turn_deg  # 相机水平朝向与车身 yaw 同步
     results.append(check('T6', abs(tilt - expected) < 3.0 and turn_deg > 8.0,
-                         '车载相机朝向变化 %.2f° ≈ 底盘转向 %.2f°（差 <3°；相机固定不随臂关节动）'
+                         '车载相机朝向变化 %.2f° ≈ 底盘转向 %.2f°（差 <3°；本场景相机挂 base_link）'
                          % (tilt, expected)))
 
     target_drift = float(np.linalg.norm(rig.target() - start_target))

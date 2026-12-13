@@ -43,16 +43,29 @@ CHASSIS_CONTROL_PORT = 4210
 
 
 class TwinService:
-    def __init__(self, scene=None, port=CONTROL_PORT, physics=True, chassis_enabled=True):
+    def __init__(self, scene=None, port=CONTROL_PORT, physics=True, chassis_enabled=True,
+                 mirror_from=None):
         default_scene = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scene.json')
-        self.twin = Twin(scene_path=scene or default_scene, physics=physics)
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-        self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
-        self.socket.bind(('0.0.0.0', port))
-        self.socket.setblocking(False)
+        self.mirror_from = mirror_from
+        self.mirror_packets = 0
+        self.mirror_at = 0.0
+        # 镜像模式只显示真机：不做接触求解（物理会把姿态拖成别的样子），
+        # 不接收指令（控制入口只有真机那一个），也不再冒充第二台臂发遥测。
+        if mirror_from:
+            physics = False
+            chassis_enabled = False
+        self.twin = Twin(scene_path=scene or default_scene, physics=physics,
+                         drop_objects=bool(mirror_from))
+        if mirror_from:
+            self.socket = _join_telemetry()
+        else:
+            self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+            self.socket.bind(('0.0.0.0', port))
+            self.socket.setblocking(False)
         self.port = port
         self.chassis_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.chassis_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -61,7 +74,8 @@ class TwinService:
         self.chassis_socket.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                                        socket.inet_aton(MULTICAST_GROUP) + socket.inet_aton('0.0.0.0'))
         self.chassis_socket.setblocking(False)
-        self.runtime = TwinRuntime(self.twin, self.socket, self.chassis_socket, chassis_enabled)
+        self.runtime = TwinRuntime(self.twin, None if mirror_from else self.socket,
+                                   self.chassis_socket, chassis_enabled)
         self.telemetry = None
         self.running = False
         self.last_telemetry_ms = 0.0
@@ -78,8 +92,12 @@ class TwinService:
     # ---- 主循环 ----
     def run(self):
         self.running = True
-        print('twin arm listening on udp://0.0.0.0:%d  chassis on udp://0.0.0.0:%d  enabled=%s'
-              % (self.port, CHASSIS_CONTROL_PORT, self.runtime.chassis_enabled), flush=True)
+        if self.mirror_from:
+            print('twin 镜像真机 %s：只收遥测显示，不收指令、不发遥测'
+                  % self.mirror_from, flush=True)
+        else:
+            print('twin arm listening on udp://0.0.0.0:%d  chassis on udp://0.0.0.0:%d  enabled=%s'
+                  % (self.port, CHASSIS_CONTROL_PORT, self.runtime.chassis_enabled), flush=True)
         period = 0.033
         next_at = time.monotonic()
         try:
@@ -88,12 +106,15 @@ class TwinService:
                 now_ms = cycle_started * 1000.0
                 self.telemetry = self.runtime.step_once(now_ms)
                 self.twin.plant.note_cycle((time.monotonic() - cycle_started) * 1000.0)
-                if now_ms - self.last_telemetry_ms >= 100.0:
-                    self._publish_telemetry()
-                    self.last_telemetry_ms = now_ms
-                if now_ms - self.last_discovery_ms >= 1000.0:
-                    self._publish_hello()
-                    self.last_discovery_ms = now_ms
+                if self.mirror_from:
+                    self._service_mirror()
+                else:
+                    if now_ms - self.last_telemetry_ms >= 100.0:
+                        self._publish_telemetry()
+                        self.last_telemetry_ms = now_ms
+                    if now_ms - self.last_discovery_ms >= 1000.0:
+                        self._publish_hello()
+                        self.last_discovery_ms = now_ms
                 self._service_viewer()
                 self._service_capture()
                 self._service_reset()
@@ -106,6 +127,33 @@ class TwinService:
                     next_at = time.monotonic()
         finally:
             self.twin.close()
+
+    def _service_mirror(self):
+        """把真机上报的姿态搬进孪生。只收不发：不回包、不发遥测、不发 hello。
+
+        只认 mirror_from 这台真机的包——同一组播组里可能还有别的设备在发 joint_state
+        （比如另一台孪生），混进来就又变成「状态对不上」。
+        """
+        while True:
+            try:
+                payload, peer = self.socket.recvfrom(4096)
+            except BlockingIOError:
+                return
+            except (ConnectionResetError, ConnectionAbortedError):
+                return
+            if peer[0] != self.mirror_from:
+                continue
+            try:
+                message = json.loads(payload)
+            except ValueError:
+                continue
+            if message.get('type') != 'joint_state':
+                continue
+            with self.twin.lock:
+                self.twin.plant.mirror_to(message['current_deg'],
+                                           message.get('min_angle_deg'), message.get('max_angle_deg'))
+            self.mirror_packets += 1
+            self.mirror_at = time.monotonic()
 
     def _service_viewer(self):
         self.latest_jpeg = _jpeg(self.twin.overview(640, 480, camera=OVERVIEW))
@@ -120,6 +168,10 @@ class TwinService:
                             for name, position in self.twin.object_poses().items()}
         state['stats'] = self.runtime.stats
         state['frames'] = self.frames
+        if self.mirror_from:
+            state['mirror'] = dict(source=self.mirror_from, packets=self.mirror_packets,
+                                   age_s=(round(time.monotonic() - self.mirror_at, 2)
+                                          if self.mirror_at else None))
         self.state_cache = state
 
     def _service_capture(self):
@@ -332,6 +384,17 @@ def make_http(service, port):
     return ThreadingHTTPServer(('127.0.0.1', port), Handler)
 
 
+def _join_telemetry(group=MULTICAST_GROUP, port=TELEMETRY_PORT):
+    """只读加入臂遥测组播（与固件 control.rs 的遥测出口同一个组）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(('', port))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                    socket.inet_aton(group) + socket.inet_aton('0.0.0.0'))
+    sock.setblocking(False)
+    return sock
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='ESP 机械臂数字孪生（UDP 8888 同协议）')
     parser.add_argument('--port', type=int, default=CONTROL_PORT)
@@ -340,10 +403,12 @@ def main(argv=None):
     parser.add_argument('--no-physics', action='store_true', help='只跑几何与固件逻辑，不做接触/重力')
     parser.add_argument('--disable-chassis', action='store_true',
                         help='屏蔽底盘执行：仍收 AUT1，但不驱动车身（任务 T 反证用）')
+    parser.add_argument('--mirror-from', default=None, metavar='IP',
+                        help='镜像这台真机：跟随它的遥测姿态显示，不收指令、不发遥测')
     args = parser.parse_args(argv)
 
     service = TwinService(args.scene, args.port, physics=not args.no_physics,
-                          chassis_enabled=not args.disable_chassis)
+                          chassis_enabled=not args.disable_chassis, mirror_from=args.mirror_from)
     server = make_http(service, args.view_port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print('viewer  http://127.0.0.1:%d' % args.view_port, flush=True)

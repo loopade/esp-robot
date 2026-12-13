@@ -8,7 +8,9 @@
 - `scene_mobility.json`：任务 T 的整机移动场景。从 `scene.json` 派生，台面移出底盘行程、去掉外部俯视相机，靶标 `landmark_red` 是**世界静止仿真物**。此场景的 Astra 显式固定在原先经 T4 验证的 assumed 车载位姿（挂 `base_link` 世界坐标），不再跟随 CAD 相机 link——导出器修复把该 link 从 base 下方移到上方，跟随会使靶标出视场。不声称是真实手眼外参。
 - `scene_goose.json`：自然语言抓取演示场景。Astra 光心严格取 CAD 真值 `[-0.0001, 0.0564, 0.1093]` m（Astra link 原点，见 `FACTS.md` 第 13 行与 xacro 正解），相对底盘固定；朝向按「相机在鹅头能俯视桌面」设为朝前下方，**手眼外参未标定**，`note` 字段有出处。物体是立在桌面的 40×14×160 mm 块，底面落 z=0，抓上部 z=0.13。由 `pc/rua_esp/grasp_demo.py` 使用。
 
-**相机相对底盘固定**：Astra 挂在自己的 link 上，世界朝向只随底盘 yaw 变，不随任何臂关节（含 joint_6）转动。joint_6 是臂末端云台，不是相机云台。
+**相机挂在 `joint_6` 上**：xacro 关节链是 `base_link → arm_base_link_1 → astra云台_1_云台底座_1 → joint_6 → astra云台_1_astra支架_1 → astra云台_1_astra_v1_1_Astra_1`（`joint_6` 的子连杆就是相机支架）。所以真机相机随 J6 俯仰（URDF 限位 −28°…0°），不随 J1–J5。云台底座固定在 `arm_base_link_1` 上，臂绕 J1 转的是 `J1中心轴_1` 那条支链，相机不在其中。
+
+**场景里的相机为何都挂 `base_link`**：`mjcf.py` 把相机写在 `camera.mounts.<active>.link` 指定的连杆上，三个场景都填 `base_link`，等价于**把 J6 锁在 0°** 时的相机位姿。这是为了让靶标/物体留在视场内而做的建模取舍，不是真实外参；真机若动了 J6，仿真相机不会跟着俯仰。
 
 ## 验收
 
