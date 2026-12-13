@@ -30,6 +30,11 @@ TIP_OFFSET_Z = 0.0065              # 夹持点相对工具原点的 Z 偏移
 JAW_PRE = -74.0                    # 接近张口：收到物体宽度附近，否则 36 mm 空程会把块扫飞
 JAW_CLOSE_MAX = -90.0              # 闭合极限（机械限位内留 2°）
 JAW_EXTRA = 8.0                    # 建立接触后再压的角度（补偿纯摩擦的夹持力）
+JAW_HOLD = -82.0                   # 闭合保持角：首次接触约 −74°，再压 8° 停在 −82°
+
+# 抬升位移（相对抓取点）：边收臂边抬，竖直硬抬会超出可达壳。
+# 出处 2026-12-13 标定：grasp [0.240,0.060,0.130] → [0.225,0.056,0.335]。
+LIFT_DELTA = np.array([-0.015, -0.004, 0.205])
 
 # 迭代种子姿态：远端用当前 R 换算时会把夹持点当工具原点、超出工作空间，
 # 所以固定一个「竖直中转后下摆」的种子。
@@ -57,11 +62,18 @@ class Trajectory:
         return [math.radians(full[name]) for name in ORDER]
 
 
-def build(grasp_z_mm=130.0, shift_x_mm=0.0, lift_steps=4, jaw_pre=JAW_PRE):
+def build(grasp_z_mm=130.0, shift_x_mm=0.0, lift_steps=4, jaw_pre=JAW_PRE, check=True):
     """按抓取高度与工位横移量生成轨迹。
 
     grasp_z_mm 取物体被抓部位的绝对高度（场景 z=0 = 台面）；
     shift_x_mm 是工位沿 -x 的平移量，GRASP/PRE/LIFT 必须跟着移，否则差几十毫米。
+
+    抬升终点按**相对抓取点的位移**算，不写绝对高度。绝对高度会让抬升量随抓取
+    高度变化——抓得越高抬得越少，抓在 0.29 m 时甚至抬不动。位移量取自
+    2026-12-13 标定（grasp=[0.240,0.060,0.130] → end=[0.225,0.056,0.335]）。
+
+    check=True 时逐点验 IK 可解：无解当场报出是哪个点、哪一步，而不是跑到一半
+    才停下——「能生成轨迹」和「这条轨迹抓得到」是两件事。
     """
     gz = grasp_z_mm / 1000.0
     sx = shift_x_mm / 1000.0
@@ -70,11 +82,29 @@ def build(grasp_z_mm=130.0, shift_x_mm=0.0, lift_steps=4, jaw_pre=JAW_PRE):
     # z 越低、越远，可达壳越窄。
     pre = np.array([0.195 + sx, 0.049, 0.300])
     approach = [grasp + (pre - grasp) * (1 - i / 8.0) for i in range(9)]
-    lift_end = np.array([0.225 + sx, 0.056, 0.335])
+    lift_end = grasp + LIFT_DELTA
     steps = max(1, int(lift_steps))
-    lift = [grasp] + [grasp + (lift_end - grasp) * (i / steps) for i in range(1, steps + 1)]
-    return Trajectory(grasp=grasp, pre=pre, lift_end=lift_end,
-                      approach=approach, lift=lift, jaw_pre=float(jaw_pre))
+    lift = [grasp] + [grasp + (LIFT_DELTA) * (i / steps) for i in range(1, steps + 1)]
+    trajectory = Trajectory(grasp=grasp, pre=pre, lift_end=lift_end,
+                            approach=approach, lift=lift, jaw_pre=float(jaw_pre))
+    if check:
+        _require_reachable(trajectory)
+    return trajectory
+
+
+def _require_reachable(trajectory):
+    """逐点验 IK。任一不可解就抛，把「哪一段、哪个点、什么坐标」说清楚。"""
+    for name, points, jaw in (('接近', trajectory.approach, trajectory.jaw_pre),
+                              ('抬升', trajectory.lift[1:], JAW_HOLD)):
+        for index, point in enumerate(points):
+            try:
+                tool_point(point, jaw)
+            except ValueError as error:
+                raise ValueError(
+                    '抓取轨迹的「%s」第 %d 点 %s 不可达（%s）。'
+                    '抓取高度 %.0f mm 超出本臂可达壳，请调 GRASP_Z_MM。'
+                    % (name, index, np.round(point, 4).tolist(), error,
+                       trajectory.grasp[2] * 1000)) from None
 
 
 def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1e-4):

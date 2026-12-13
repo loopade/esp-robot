@@ -53,8 +53,20 @@ episode 生灭、孪生场景由启动参数固定——三件事都不能在一
 | `policies/grasp.py` | 固定策略：18 个 waypoint 走 `move_joints` | 每点一次工具调用，为出帧 |
 | `rua_integrations/esp_robot/` | 框架 integration 注册 + `move_joints` 工具 | 需 `install_integration.py` 装进 site-packages |
 | `install_integration.py` | 把 integration 复制到框架安装目录（幂等，`--check` 只比对） | 框架无 entry-point 扫描，只能放这里 |
+| `verify_adapter.py` | 适配层验收：backend 直调 + 框架 `EnvironmentService` 真实链路 | 需孪生在跑 |
 
-`runs/` 是运行时产物（episode 目录、日志、策略摘要），不入库。
+`runs/` 是运行时产物（episode 目录、日志、策略摘要、验收报告），不入库。
+
+## 验收
+
+```bash
+python verify_adapter.py     # 适配层被框架接受：9/9
+python grasp_demo.py         # 端到端抓取：18/18 waypoint，物体 80→322 mm
+```
+
+`verify_adapter.py` 每条都带判定性，不是自洽性指标：越界关节必须被**拒收**（静默
+截断即 FAIL）；`finish` 的 `task_success` 必须是 `None`（敢报 True/False 即 FAIL）；
+native 关节通道必须被接受且计入 `native_steps`。
 
 ## 能力边界（不是缺陷，是契约）
 
@@ -85,5 +97,5 @@ episode 生灭、孪生场景由启动参数固定——三件事都不能在一
 ## 已知未收口
 
 - 相机安装位在场景里是 assumed（非手眼标定），见 `pc/twin/scene_goose.json` 的 `note`。
-- `verify_adapter.py` 的 finish 断言是陈旧脚本 bug（`finish` 早已不返回 `accepted`），未修。
-- 抬升终点 `lift_end` 是绝对坐标，抓取高度变化时抬升量随之变化，属标定遗留。
+- 抬升终点按「相对抓取点的固定位移」算（`trajectory.LIFT_DELTA`），抓取高度变化时
+  抬升量不变，但超出可达壳会在 `build()` 直接报错，不会给出一条跑不完的轨迹。

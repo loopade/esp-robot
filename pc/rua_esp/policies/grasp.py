@@ -32,8 +32,8 @@ from uni_robot_agent.execution.code_as_policy import Robot  # noqa: E402
 GRASP_Z_MM = float(os.environ.get('GRASP_Z_MM', '130'))
 SHIFT_X_MM = float(os.environ.get('SHIFT_X_MM', '0'))
 LIFT_STEPS = int(os.environ.get('LIFT_STEPS', '4'))
-JAW_PRE = float(os.environ.get('JAW_OPEN_DEG', '-74'))
-JAW_HOLD = float(os.environ.get('JAW_HOLD_DEG', '-82'))
+JAW_PRE = float(os.environ.get('JAW_OPEN_DEG', str(tj.JAW_PRE)))
+JAW_HOLD = float(os.environ.get('JAW_HOLD_DEG', str(tj.JAW_HOLD)))
 
 
 def build_waypoints():
