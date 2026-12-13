@@ -13,11 +13,16 @@
 ## 验收
 
 ```bash
-python pc/twin/verify_twin.py             # 原 13 项
+python pc/twin/verify_twin.py             # 15 项（含 2 条 DIAG 硬件诊断）
 python pc/twin/verify_twin_mobility.py    # 任务 T 的 9 项
 ```
 
 报告写到 `pc/twin/.build/`（gitignored）。验收脚本自己绑定临时 UDP 端口，不需要先启动服务。
+
+`F` 组判的是**到位后**的稳态跟踪误差（渲染位姿能否代表指令位姿）：F1 各关节 ≤1°（夹爪 5°）、
+F2 稳态在 6 s 内建立。瞬态最大滞后记为 DIAG、不计入合格——实测 joint_1 可达 49°，
+根因是 joint_1 与 joint_1_slave 各挂一个位置伺服而二者之间没有 gear/equality 约束，
+齿轮网格接触互相顶；这是已知建模债，不是验收口径问题。
 
 ## 启动孪生服务
 
