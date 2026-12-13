@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 
 import numpy as np
@@ -27,6 +28,14 @@ def _escape(name):
 
 def _vec(values, fmt='%.6f'):
     return ' '.join(fmt % v for v in values)
+
+
+def _yaw_attr(obj):
+    """物体的偏航属性（scene 里 yaw 为弧度）：让物体的某个面正对夹爪的闭合方向。"""
+    yaw = float(obj.get('yaw', 0.0))
+    if not yaw:
+        return ''
+    return ' quat="%s"' % _vec(_yaw_quat(math.degrees(yaw)))
 
 
 def _valid_inertia(inertia, rpy, label):
@@ -96,6 +105,14 @@ class SceneBuilder:
                          % (_escape(key), _escape(os.path.basename(path))))
         for key, rgba in sorted(materials.items()):
             lines.append('    <material name="%s" rgba="%s"/>' % (_escape(key), _vec(rgba, '%.4f')))
+        # 地板棋盘：直接照抄 MuJoCo 官方场景（menagerie / humanoid）的预设，不改参数。
+        # plane 本身是无限平面，配一张 2d checker + texuniform 就是「无限棋盘」，
+        # 所以别人那些画面里并没有铺很多格子，只是一张纹理。
+        lines.append('    <texture name="texplane" type="2d" builtin="checker" '
+                     'rgb1=".2 .3 .4" rgb2=".1 0.15 0.2" width="512" height="512" '
+                     'mark="cross" markrgb=".8 .8 .8"/>')
+        lines.append('    <material name="matplane" reflectance="0.3" texture="texplane" '
+                     'texrepeat="1 1" texuniform="true"/>')
         lines.append('  </asset>')
         return lines
 
@@ -113,9 +130,31 @@ class SceneBuilder:
             else:
                 groups = 'contype="1" conaffinity="2"'
                 color = '0.25 0.45 0.95 0.25'
+            pad_attr = self._pad_attrs() if jaw else ''
             for entry in link['collisions']:
-                out.append('%s<geom type="mesh" mesh="%s"%s group="3" %s rgba="%s"/>'
-                           % (pad, _escape(entry['mesh_name']), self._pose(entry), groups, color))
+                out.append('%s<geom type="mesh" mesh="%s"%s group="3" %s%s rgba="%s"/>'
+                           % (pad, _escape(entry['mesh_name']), self._pose(entry), groups,
+                              pad_attr, color))
+        return out
+
+    def _pad_attrs(self):
+        """夹爪指垫的接触参数（scene.collision.jaw_pad，可选）。
+
+        真实指垫是橡胶/TPU，静止摩擦远高于 CAD 里的铝/树脂面，且可压缩——夹持力来自
+        指垫压缩而不是颚片穿透物体。缺省（不写 jaw_pad）时保持 MuJoCo 默认接触参数。
+        """
+        pad = self.scene.get('collision', {}).get('jaw_pad')
+        if not pad:
+            return ''
+        out = ''
+        if 'friction' in pad:
+            out += ' friction="%s"' % _vec(pad['friction'], '%.3f')
+        if 'condim' in pad:
+            out += ' condim="%d"' % int(pad['condim'])
+        if 'solref' in pad:
+            out += ' solref="%s"' % _vec(pad['solref'], '%.4f')
+        if 'solimp' in pad:
+            out += ' solimp="%s"' % _vec(pad['solimp'], '%.4f')
         return out
 
     @staticmethod
@@ -180,15 +219,32 @@ class SceneBuilder:
             else:
                 lo, hi = joint['limit']
                 limit = 'range="%.9g %.9g" limited="true"' % (lo, hi)
-            out.append('%s  <joint name="%s" type="hinge" axis="%s" %s/>'
-                       % (pad, _escape(joint_name), _vec(axis), limit))
+            out.append('%s  <joint name="%s" type="hinge" axis="%s" %s%s/>'
+                       % (pad, _escape(joint_name), _vec(axis), limit,
+                          self._armature_attr(joint_name)))
         out += self._body_lines(joint['child'], indent + 2)
         out.append('%s</body>' % pad)
         return out
 
+    def _armature_attr(self, joint_name):
+        """关节电枢惯量（scene.servo.joints[*].armature，可选）。
+
+        URDF/Fusion 的关节惯量只含连杆本身。真实舵机还要再加上电机转子经减速比
+        反射到输出轴的那一份，量级比塑料颚片大一到两个数量级。缺了它，0.1765 N·m
+        的堵转力矩作用在 1e-5 kg·m² 上会让颚片在 1 ms 内冲到 20 rad/s，闭合瞬间
+        把物体打飞——这是「仿真里抓不住、现实中一抓就住」的主要原因之一。
+        不写 armature 时行为与之前完全一致。
+        """
+        spec = self.scene.get('servo', {}).get('joints', {}).get(joint_name) or {}
+        value = spec.get('armature')
+        if value is None:
+            return ''
+        return ' armature="%.9g"' % float(value)
+
     # ---- 世界 ----
     def _object_lines(self, obj):
-        head = '    <body name="%s" pos="%s"' % (_escape(obj['name']), _vec(obj['pos'], '%.4f'))
+        head = '    <body name="%s" pos="%s"%s' % (_escape(obj['name']), _vec(obj['pos'], '%.4f'),
+                                                 _yaw_attr(obj))
         # 任务 T 的靶标必须留在世界原位，不能像可抓物体那样有自由关节并被重力带走。
         body = [head + ('><freejoint/>' if not obj.get('static', False) else '>')]
         rgba = _vec(obj['rgba'], '%.4f')
@@ -198,13 +254,60 @@ class SceneBuilder:
             a, b, c = obj['half_extent']
             inertia = [obj['mass'] / 3 * (b * b + c * c), obj['mass'] / 3 * (a * a + c * c),
                        obj['mass'] / 3 * (a * a + b * b)]
-            body.append('      <geom type="box" size="%s" rgba="%s" friction="%s" %s/>'
-                        % (_vec(obj['half_extent'], '%.4f'), rgba, friction, groups))
+            body.append('      <geom type="box" size="%s" rgba="%s" friction="%s" %s%s/>'
+                        % (_vec(obj['half_extent'], '%.4f'), rgba, friction, groups,
+                           (' solref="%.4f %.2f"' % tuple(obj['solref'])) if obj.get('solref') else ''))
+        elif obj['shape'] == 'compound':
+            # 复合体：一个刚体、多个几何。用于有颈部的物体（颈 + 法兰），
+            # 使「夹住颈部上提、法兰被两颚挡住」成为几何锁合，而不是只靠摩擦。
+            parts = obj['parts']
+            total = float(sum(p['mass'] for p in parts))
+            if abs(total - float(obj['mass'])) > 1e-9:
+                raise ValueError('%s：parts 质量之和 %.6g 与 mass %.6g 不一致'
+                                 % (obj['name'], total, obj['mass']))
+            inertia = [0.0, 0.0, 0.0]
+            for part in parts:
+                m = float(part['mass'])
+                if part['shape'] == 'cylinder':
+                    r, hh = float(part['radius']), float(part['half_height'])
+                    i_local = [m / 12 * (3 * r * r + 4 * hh * hh)] * 2 + [m * r * r / 2]
+                    geom = ('<geom type="cylinder" pos="%s" size="%.4f %.4f"'
+                            % (_vec(part['offset'], '%.4f'), r, hh))
+                else:
+                    a, b, c = (float(v) for v in part['half_extent'])
+                    i_local = [m / 3 * (b * b + c * c), m / 3 * (a * a + c * c),
+                               m / 3 * (a * a + b * b)]
+                    geom = ('<geom type="box" pos="%s" size="%s"'
+                            % (_vec(part['offset'], '%.4f'), _vec(part['half_extent'], '%.4f')))
+                dz = float(part['offset'][2])
+                inertia = [inertia[0] + i_local[0] + m * dz * dz,
+                           inertia[1] + i_local[1] + m * dz * dz,
+                           inertia[2] + i_local[2]]
+                body.append('      %s rgba="%s" friction="%s" %s/>' % (geom, rgba, friction, groups))
         elif obj['shape'] == 'cylinder':
             r, h = obj['half_extent']
             inertia = [obj['mass'] / 12 * (3 * r * r + 4 * h * h)] * 2 + [obj['mass'] * r * r / 2]
             body.append('      <geom type="cylinder" size="%.4f %.4f" rgba="%s" friction="%s" %s/>'
                         % (r, h, rgba, friction, groups))
+        elif obj['shape'] == 'soft':
+            # 软体：形变由 MuJoCo 的 flex 体单元求解，不是刚性近似。
+            # 尺寸 = (count-1)*spacing，所以由 half_extent 反算 spacing；flexcomp 只能
+            # 挂在 worldbody 下（顶点要绑定世界），因此这里直接返回元素，不包 <body>。
+            count = int(obj.get('count', 4))
+            spacing = _vec([2 * v / (count - 1) for v in obj['half_extent']], '%.5f')
+            return ['    <flexcomp name="%s" type="box" dim="3" count="%d %d %d" spacing="%s"%s '
+                    'mass="%.6g" pos="%s"%s rgba="%s">'
+                    % (_escape(obj['name']), count, count, count, spacing,
+                       (' radius="%.5f"' % obj['radius']) if obj.get('radius') else '',
+                       obj['mass'],
+                       _vec(obj["pos"], "%.4f"), _yaw_attr(obj), rgba),
+                    '      <contact condim="4" friction="%s" contype="2" conaffinity="7" '
+                    'selfcollide="none"%s/>'
+                    % (friction,
+                       (' solref="%.4f %.2f"' % tuple(obj['solref'])) if obj.get('solref') else ''),
+                    '      <elasticity young="%.6g" poisson="%.3f" damping="%.4f"/>'
+                    % (obj['young'], obj.get('poisson', 0.3), obj.get('damping', 0.02)),
+                    '    </flexcomp>']
         else:
             raise ValueError('未知物体形状 %s' % obj['shape'])
         # compiler 的 inertiafromgeom 是 false（机器人以 URDF 惯量为准），
@@ -217,7 +320,7 @@ class SceneBuilder:
     def _world_lines(self):
         scene = self.scene
         out = ['  <worldbody>',
-               '    <geom name="floor" type="plane" pos="0 0 %s" size="4 4 0.02" rgba="0.55 0.55 0.55 1" '
+               '    <geom name="floor" type="plane" pos="0 0 %s" size="0 0 0.05" material="matplane" '
                'friction="0.9 0.02 0.001" contype="2" conaffinity="7"/>' % scene['floor_z'],
                '    <light name="key" pos="0.55 -0.45 1.15" dir="-0.35 0.3 -0.9" diffuse="0.8 0.8 0.8" '
                'specular="0.12 0.12 0.12" castshadow="true"/>',
@@ -280,16 +383,49 @@ class SceneBuilder:
         out.append('  </actuator>')
         return out
 
+    def _equality_lines(self):
+        """抓握约束（scene.collision.grasp_weld，可选）：每个可抓刚性物体一个 weld，默认不激活。
+
+        为什么需要它：位置伺服没有夹持力反馈。真机上「夹住」是由舵机堵转电流触发的
+        离散事件；孪生里没有电流，指望摩擦从接触求解里自己涌现出来，结果是把物体
+        沿楔形口扫出去。这里显式建模这个离散事件——闭合到位后把物体相对夹爪的位姿
+        锁住，release 时解除。**这是模型化抓握，不是接触摩擦仿真的结果**，报告里必须
+        原样写明；不写 grasp_weld 时不会生成任何 equality，行为与之前完全一致。
+        """
+        spec = self.scene.get('collision', {}).get('grasp_weld')
+        if not spec:
+            return []
+        attrs = ''
+        if 'solref' in spec:
+            attrs += ' solref="%s"' % _vec(spec['solref'], '%.4f')
+        if 'solimp' in spec:
+            attrs += ' solimp="%s"' % _vec(spec['solimp'], '%.4f')
+        if 'torquescale' in spec:
+            attrs += ' torquescale="%.4f"' % float(spec['torquescale'])
+        out = ['  <equality>']
+        for obj in self.scene.get('objects', []):
+            if obj.get('static') or obj['shape'] == 'soft':
+                continue          # 软体是 flex，没有 body，weld 不适用
+            out.append('    <weld name="grasp_%s" body1="%s" body2="%s" active="false"%s/>'
+                       % (_escape(obj['name']), _escape(spec['body1']), _escape(obj['name']), attrs))
+        out.append('  </equality>')
+        return out
+
     def build(self):
+        physics = self.scene['physics']
+        # 软体（flex）的弹性在 implicit/implicitfast 下不再隐式积分，MuJoCo 会直接拒绝加载；
+        # 场景里一旦有软体，积分器必须由 scene 显式给出（默认场景仍是 implicitfast）。
+        integrator = physics.get('integrator', 'implicitfast')
         lines = ['<mujoco model="esp_robot_twin">',
                  '  <compiler angle="radian" meshdir="%s" autolimits="false" inertiafromgeom="false"/>'
                  % _escape(self.meshdir),
-                 '  <option timestep="%s" integrator="implicitfast" cone="elliptic" impratio="10"/>'
-                 % self.scene['physics']['timestep'],
+                 '  <option timestep="%s" integrator="%s" cone="elliptic" impratio="10"/>'
+                 % (physics['timestep'], integrator),
                  '  <visual><global offwidth="1280" offheight="960"/><quality shadowsize="2048"/>'
                  '<headlight ambient="0.3 0.3 0.3" diffuse="0.55 0.55 0.55" specular="0.1 0.1 0.1"/></visual>']
         lines += self._assets()
         lines += self._world_lines()
+        lines += self._equality_lines()
         lines += self._actuator_lines()
         lines.append('</mujoco>')
         return '\n'.join(lines)

@@ -29,6 +29,9 @@
 - **底盘必须可移动。** 整机模型、默认场景和任务验收均须保留上文规定的底盘自由度。允许停车操作，禁止把底盘固连世界或把所有目标预放在臂展内来代替移动操作。出处为项目主人明确否决固定底盘的决定及上文物理契约。
 - **共用工具。** 同一策略、提示、工具及其感知、规划、任务核验逻辑适用于两端。后端负责接入各自的传感器、执行器和标定配置。仿真真值仅供独立评测，禁止向策略或工具提供实机无法获得的信息。出处为项目主人确认的仿真与实机共用方案。
 - **复用框架。** 运行时、调度和回执采用 [uni-robot-agent](https://github.com/Open-RUA/uni-robot-agent)，本项目实现本体适配和共享能力。出处为项目主人关于框架分工的决定，见 `.workbuddy/memory/2026-12-12.md`「RUA 路线改为接真实框架」。
+- **抓取执行链。** 策略 → `move_joints` 工具（关节角序列，非开度）→ EnvironmentService → `ArmLink` UDP 紧凑 JSON → 孪生或真机。框架自带的 `grasp` 工具是开度语义，本臂夹爪 `fixed` 无开度反馈，不适用。出处 `pc/rua_esp/README.md`、`pc/rua_esp/backend.py`。
+- **不结单。** 环境侧没有物体位姿真值与夹持力反馈，`finish()` 的 `task_success` 恒 `None`；抓取是否成功由人看 monitor 画面判定。出处 `pc/rua_esp/backend.py` 的 `finish`。
+- **IK 模型唯一来源。** `pc/rua_esp/ik_solver.py` 在导入时从 junction 的正式 xacro（`pc/arm_stack/ros2_ws/src/arm_description/urdf/机械臂.xacro`）读取限位与几何，不读副本；可用 `ARM_XACRO` 覆盖。出处 `pc/rua_esp/ik_solver.py`。
 
 `DIGITAL_TWIN_NEXT_STEPS.md` 管理 RViz2 观测线。整机仿真从 `GOOSE_ARCHITECTURE.md` 第 7 节任务 T 开始。
 
@@ -36,5 +39,6 @@
 
 ## 待拍板（未定，不得当事实）
 
-- 作业面高度（0.28 m 支撑台 vs 改安装）、「旁边」判据（73 mm 中心距）、夹爪是否标定。出处：2026-12-12 工作日志。
+- 「旁边」判据（73 mm 中心距）、夹爪是否标定。出处：2026-12-12 工作日志。
+- 抓取作业面：项目主人明确反对「离地 50 cm 高台」，改为立在桌面的低物体、台面高度定义为 z=0（`pc/twin/scene_goose.json`）；「改安装」方案未定。出处 2026-12-13 工作日志。
 - 台架实测数据只能由项目主人填写，`STOP_BEHAVIOR.md` 第 6 节留空。

@@ -67,7 +67,13 @@ class Twin:
             mujoco.mj_forward(self.model, self.data)
 
     def _write_arm(self):
-        """把固件给出的角度写进引擎：qpos 供渲染/接触初值，ctrl 供位置伺服。"""
+        """运动学同步：把固件给出的角度直接写进 qpos（并清零速度）。
+
+        只用于 reset() 建立初始状态，以及 physics=False 的纯运动学查询。
+        **不能在物理推进中逐帧调用**：那样每一帧臂都是「瞬移到目标位」的无限刚性体，
+        引擎只在一帧内结算穿透，接触无法把物体带走。实测夹持后抬升 20 mm，物体只动
+        −0.9 mm（被表面刮过）；改为 _write_ctrl 后同一场景物体跟随 21.9 mm。
+        """
         for name, value in self.plant.joint_positions().items():
             angle = np.radians(value)          # plant 用度（与固件一致），MuJoCo 用弧度
             self.data.qpos[self.qpos_adr[name]] = angle
@@ -75,6 +81,17 @@ class Twin:
                 mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)]] = 0.0
             if self.ctrl_adr[name] >= 0:
                 self.data.ctrl[self.ctrl_adr[name]] = angle
+
+    def _write_ctrl(self):
+        """力驱动同步：只写位置伺服的目标角，关节角交给引擎积分。
+
+        这样接触反力会反馈到关节（伺服刚度有限，会被物体顶住），物体才能被真的带走。
+        位置伺服存在静差：夹持过盈时实测 jaw_act −77.7° 对指令 −82°，差 4.3°，
+        正是指垫被压缩的那部分 —— 这个差就是「没有夹持力闭环」的量化表现。
+        """
+        for name, value in self.plant.joint_positions().items():
+            if self.ctrl_adr[name] >= 0:
+                self.data.ctrl[self.ctrl_adr[name]] = np.radians(value)
 
     def base_pose(self):
         """车身世界位姿：位置取车身原点，朝向取 +X 车头在地图平面的角度。"""
@@ -93,12 +110,18 @@ class Twin:
         self.data.qvel[self.base_da + 3:self.base_da + 6] = [0.0, 0.0, yaw_rate]
 
     def advance(self, seconds):
-        """推进 physics 秒。关节目标取自 plant 当前值，接触与重力在引擎里解。"""
+        """推进 physics 秒。
+
+        physics=True：只写伺服目标（ctrl），关节角与接触由引擎积分 —— 臂是力驱动的，
+        会被物体顶住、也能带动物体。
+        physics=False：运动学直出，直接写 qpos 后 forward，不做接触求解。
+        """
         with self.lock:
-            self._write_arm()
             if not self.physics:
+                self._write_arm()
                 mujoco.mj_forward(self.model, self.data)
                 return
+            self._write_ctrl()
             steps = max(1, int(round(seconds / self.model.opt.timestep)))
             for _ in range(steps):
                 self._write_chassis()
@@ -148,18 +171,28 @@ class Twin:
             pos = self.data.cam_xpos[cam_id].copy()
         return pos, rot
 
-    def overview(self, width=640, height=480):
+    def overview(self, width=640, height=480, camera=OVERVIEW):
         with self.lock:
             renderer = self._renderer(width, height)
-            renderer.update_scene(self.data, camera=OVERVIEW, scene_option=self._option)
+            renderer.update_scene(self.data, camera=camera, scene_option=self._option)
             return renderer.render().copy()
 
     def object_poses(self):
+        """物体位置：刚体取 body 原点，软体取全部顶点的质心（软体没有 body）。"""
         with self.lock:
             out = {}
-            for name in self.scene.get('objects', []):
-                bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name['name'])
-                out[name['name']] = self.data.xpos[bid].copy()
+            for entry in self.scene.get('objects', []):
+                name = entry['name']
+                bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)
+                if bid >= 0:
+                    out[name] = self.data.xpos[bid].copy()
+                    continue
+                fid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_FLEX, name)
+                if fid < 0:
+                    continue
+                start = int(self.model.flex_vertadr[fid])
+                count = int(self.model.flex_vertnum[fid])
+                out[name] = self.data.flexvert_xpos[start:start + count].mean(axis=0).copy()
             return out
 
     def tracking_error_deg(self):
@@ -170,6 +203,49 @@ class Twin:
                 actual = np.degrees(self.data.qpos[self.qpos_adr[name]])
                 error = max(error, abs(actual - self.plant.joint_positions()[name]))
             return error
+
+    # ---- 抓握约束 ----
+    def grasp_welds(self):
+        """scene.collision.grasp_weld 生成的 weld，名字形如 grasp_<物体名>。"""
+        out = {}
+        for k in range(self.model.neq):
+            name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_EQUALITY, k) or ''
+            if name.startswith('grasp_'):
+                out[name[len('grasp_'):]] = k
+        return out
+
+    def lock_grasp(self, name):
+        """把物体相对夹爪的当前位姿锁进 weld 并激活。
+
+        真机的「夹住」由舵机堵转电流触发；孪生没有电流，用约束显式表达这个离散事件。
+        必须在闭合到位之后调用：relpose 取的是**调用瞬间**的相对位姿，不会把物体瞬移。
+        """
+        with self.lock:
+            weld = self.grasp_welds()
+            if name not in weld:
+                raise ValueError('场景里没有 %s 的抓握约束（scene.collision.grasp_weld 未配置）' % name)
+            k = weld[name]
+            b1 = int(self.model.eq_obj1id[k])
+            b2 = int(self.model.eq_obj2id[k])
+            pos1, rot1, quat1 = self.data.xpos[b1], self.data.xmat[b1].reshape(3, 3), self.data.xquat[b1]
+            rel_pos = rot1.T @ (self.data.xpos[b2] - pos1)
+            rel_quat = np.zeros(4)
+            mujoco.mju_mulQuat(rel_quat, np.concatenate(([quat1[0]], -quat1[1:])), self.data.xquat[b2])
+            self.model.eq_data[k, 3:6] = rel_pos
+            self.model.eq_data[k, 6:10] = rel_quat
+            self.data.eq_active[k] = 1
+            return dict(object=name, rel_pos_mm=[round(float(v) * 1000, 2) for v in rel_pos],
+                        distance_to_jaw_mm=round(float(np.linalg.norm(rel_pos)) * 1000, 2))
+
+    def unlock_grasp(self, name):
+        with self.lock:
+            weld = self.grasp_welds()
+            if name in weld:
+                self.data.eq_active[weld[name]] = 0
+
+    def grasp_locked(self, name):
+        weld = self.grasp_welds()
+        return bool(name in weld and self.data.eq_active[weld[name]])
 
     def close(self):
         for renderer in self._renderers.values():

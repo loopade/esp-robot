@@ -29,5 +29,11 @@ Log/
 # MuJoCo 数字孪生的渲染截图/场景快照/日志/验收报告，运行时生成，不入库
 pc/twin/.build/
 
+# RUA 适配层的运行产物：episode 目录、服务日志、策略摘要
+pc/rua_esp/runs/
+
 # 本机工作区数据（记忆、一次性脚本与运行报告），不入库
 .workbuddy/
+
+# MuJoCo 运行时告警日志（软体场景会写在工作目录）
+MUJOCO_LOG.TXT

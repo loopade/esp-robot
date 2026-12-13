@@ -8,6 +8,8 @@ arm/                     机械臂源码（arm/control/pca9685/protocol 为两�
 pc/
   control_center/         底盘和机械臂统一控制/Web 控制台（Rust）
   arm_stack/              机械臂 ROS 2、Podman 和 Xbox 控制
+  twin/                   MuJoCo 数字孪生（场景、物理、UDP 服务）
+  rua_esp/                桌面臂的 RUA 框架适配层与抓取执行链
 ```
 
 ## ESP32 固件
@@ -52,6 +54,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\xbox_control.ps1
 ```
 
 按键：左摇杆上下/左右控制底盘前进和转向；方向键左右控制机械臂底座，方向键上下控制肩关节；右摇杆控制肘关节和腕俯仰；LB/RB 控制腕旋转，LT/RT 控制夹爪。X 切换精细模式，Y 重置速度。松开左摇杆即停车，Ctrl+C 退出时会发送停车指令。
+
+## 自然语言抓取演示
+
+左对话右画面的抓取演示由 `pc/rua_esp/grasp_demo.py` 一条命令跑完（启孪生 → 启环境服务 → 复位 → 执行 → 刷新回放）：
+
+```powershell
+cd pc\rua_esp
+python grasp_demo.py
+```
+
+画面在 `http://127.0.0.1:8890`（常驻回放）与 `http://127.0.0.1:8891`（episode 期间实时）。链路、端口、能力边界与换真机方式见 `pc/rua_esp/README.md`。
 
 ## 固件升级（Wi-Fi OTA）
 

@@ -1,0 +1,139 @@
+"""抓取轨迹几何：中转 → 接近 → 闭合 → 抬升，以及「夹持点 → 关节角」的换算。
+
+纯运动学：只依赖 numpy 与 ik_solver，不碰 MuJoCo、不碰孪生、不驱动任何东西。
+策略层（``policies/grasp.py``）与将来的诊断脚本共用这一份，避免「探针里跑通了、
+策略里另抄一份常量」的漂移——上一版就是策略直接 import 探针脚本 ``grasp_flake``，
+把仿真依赖和诊断输出一起拖进了执行路径。
+
+标定出处：2026-12-12 ~ 12-13 的抓取实验（NO_WELD 纯摩擦，抬升 58 mm @ 硬块，
+232 mm @ 桌面立块）。常量与当时一致，行为不变。
+
+本臂的几何限制（不是 bug）：
+  * 夹爪向下接近时，末端可达壳在 z<0.265 m 处几乎没有竖直连通，所以抓取点必须
+    靠「先竖直中转、再下摆」的路径到达，不能一条直线插到底；
+  * 夹持点在颚片之间，比 IK 收的工具原点沿工具 Y 深 PINCH_DEPTH，两者必须迭代换算。
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+import ik_solver as ik
+
+ORDER = ['joint_%d' % i for i in range(1, 7)]
+
+ROLL_DEG = 90.0                    # J4 滚转：夹爪两颚跨在物体两侧所需的角度
+PINCH_DEPTH = 0.050                # 夹持点沿工具 Y 的插入深度（颚片外沿张口 50 mm）
+TIP_OFFSET_Z = 0.0065              # 夹持点相对工具原点的 Z 偏移
+JAW_PRE = -74.0                    # 接近张口：收到物体宽度附近，否则 36 mm 空程会把块扫飞
+JAW_CLOSE_MAX = -90.0              # 闭合极限（机械限位内留 2°）
+JAW_EXTRA = 8.0                    # 建立接触后再压的角度（补偿纯摩擦的夹持力）
+
+# 迭代种子姿态：远端用当前 R 换算时会把夹持点当工具原点、超出工作空间，
+# 所以固定一个「竖直中转后下摆」的种子。
+SEED = {'joint_1': 75.0, 'joint_2': 35.0, 'joint_3': 42.0, 'joint_4': 90.0,
+        'joint_5': JAW_PRE}
+
+TRANSIT = {'joint_1': 75.0, 'joint_2': 0.0, 'joint_3': 0.0, 'joint_4': 90.0,
+           'joint_5': JAW_PRE, 'joint_6': 0.0}
+
+
+@dataclass
+class Trajectory:
+    """一条抓取轨迹的全部几何。点位单位米、角度单位度。"""
+    grasp: np.ndarray
+    pre: np.ndarray
+    lift_end: np.ndarray
+    approach: list = field(default_factory=list)   # APPROACH[0]=pre … [-1]=grasp
+    lift: list = field(default_factory=list)       # [grasp, … , lift_end]
+    jaw_pre: float = JAW_PRE
+
+    def deg_target(self, joints_deg, zeros=True):
+        """{关节名: 度} → 6 个弧度。缺的关节按 0 补（或按 zero 指定）。"""
+        full = {name: 0.0 for name in ORDER} if zeros else {}
+        full.update(joints_deg)
+        return [math.radians(full[name]) for name in ORDER]
+
+
+def build(grasp_z_mm=130.0, shift_x_mm=0.0, lift_steps=4, jaw_pre=JAW_PRE):
+    """按抓取高度与工位横移量生成轨迹。
+
+    grasp_z_mm 取物体被抓部位的绝对高度（场景 z=0 = 台面）；
+    shift_x_mm 是工位沿 -x 的平移量，GRASP/PRE/LIFT 必须跟着移，否则差几十毫米。
+    """
+    gz = grasp_z_mm / 1000.0
+    sx = shift_x_mm / 1000.0
+    grasp = np.array([0.240 + sx, 0.060, gz])
+    # 预位只能退 58 mm 且抬高（按抓取点算到 z=0.300）：更远/更低的点 IK 无解，
+    # z 越低、越远，可达壳越窄。
+    pre = np.array([0.195 + sx, 0.049, 0.300])
+    approach = [grasp + (pre - grasp) * (1 - i / 8.0) for i in range(9)]
+    lift_end = np.array([0.225 + sx, 0.056, 0.335])
+    steps = max(1, int(lift_steps))
+    lift = [grasp] + [grasp + (lift_end - grasp) * (i / steps) for i in range(1, steps + 1)]
+    return Trajectory(grasp=grasp, pre=pre, lift_end=lift_end,
+                      approach=approach, lift=lift, jaw_pre=float(jaw_pre))
+
+
+def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1e-4):
+    """夹持点 + 张口 → 6 个关节角的**度**数值。
+
+    IK 收的是工具原点（比夹持点近 PINCH_DEPTH），两者互相依赖，所以固定种子姿态
+    迭代到夹持点收敛。收敛不了就按最后一次结果返回，不假装成功——残余误差由
+    调用方的到位判据（固件遥测）兜住。
+    """
+    seedq = dict(seed or SEED)
+    seedq['joint_5'] = float(jaw_deg)
+    seedq = {k: math.radians(v) for k, v in seedq.items()}
+    rotation, _ = ik.fk(seedq)[ik.TOOL]
+    command = np.asarray(pinch, dtype=float) - PINCH_DEPTH * rotation[:, 1] - TIP_OFFSET_Z * rotation[:, 2]
+    solution = None
+    for _ in range(iterations):
+        solution = ik.solve_pose(tuple(command), roll=math.radians(roll_deg),
+                                 current={'joint_5': math.radians(jaw_deg)})
+        rotation, position = ik.fk(solution)[ik.TOOL]
+        error = np.asarray(pinch, dtype=float) - (np.asarray(position)
+                                                  + PINCH_DEPTH * rotation[:, 1]
+                                                  + TIP_OFFSET_Z * rotation[:, 2])
+        if float(np.linalg.norm(error)) < tol:
+            break
+        command = command + error
+    target = {name: float(np.degrees(solution[name])) for name in ORDER[:4]}
+    target['joint_5'] = float(jaw_deg)
+    target['joint_6'] = 0.0
+    return target
+
+
+def close_series(jaw_pre=JAW_PRE, jaw_hold=-82.0, step=2.0):
+    """闭合段：从接近张口分步收到保持角。
+
+    分步而不是一次到位，是因为一建立接触就继续压会过冲——本臂没有夹持力反馈，
+    真机靠舵机堵转电流、孪生靠接触，两头都只能靠「小步 + 停在标定值」。
+    """
+    values, angle = [], float(jaw_pre)
+    direction = -abs(step) if jaw_hold < jaw_pre else abs(step)
+    angle += direction
+    while (direction < 0 and angle >= jaw_hold - 1e-9) or (direction > 0 and angle <= jaw_hold + 1e-9):
+        values.append(round(angle, 3))
+        angle += direction
+    if not values or values[-1] != round(jaw_hold, 3):
+        values.append(round(float(jaw_hold), 3))
+    return values
+
+
+if __name__ == '__main__':
+    traj = build()
+    print('grasp   =', np.round(traj.grasp, 4))
+    print('pre     =', np.round(traj.pre, 4))
+    print('lift_end=', np.round(traj.lift_end, 4))
+    print('approach 点数 =', len(traj.approach), ' lift 点数 =', len(traj.lift))
+    for i, point in enumerate(traj.approach):
+        joints = tool_point(point, traj.jaw_pre)
+        rotation, position = ik.fk({k: math.radians(v) for k, v in joints.items()})[ik.TOOL]
+        # 自检必须比「夹持点」，不是工具原点——后者天生差一个插入深度（50 mm），
+        # 拿它当残差会得到一个恒定的假误差。
+        pinch = np.asarray(position) + PINCH_DEPTH * rotation[:, 1] + TIP_OFFSET_Z * rotation[:, 2]
+        print('  approach[%d] 夹持点残差 %.2f mm' % (i, float(np.linalg.norm(pinch - point)) * 1000))
+    print('close_series =', close_series())

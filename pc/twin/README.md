@@ -6,6 +6,7 @@
 
 - `scene.json`：抓取验收场景（桌面、支撑台、红/蓝块和杯子、外部工位相机 `fixture`），供 `verify_twin.py` 使用。Astra 用 `base_link` 上方 0.45 m、朝物体俯视的**假设安装位**（`camera.mounts.cad.source` 有出处）：导出器修复后 CAD 真值相机在 base 上方 10.9 cm、镜头朝下，比支撑台上的物体还低，看不到它们，故仍保留 assumed 俯视位。不是手眼标定。
 - `scene_mobility.json`：任务 T 的整机移动场景。从 `scene.json` 派生，台面移出底盘行程、去掉外部俯视相机，靶标 `landmark_red` 是**世界静止仿真物**。此场景的 Astra 显式固定在原先经 T4 验证的 assumed 车载位姿（挂 `base_link` 世界坐标），不再跟随 CAD 相机 link——导出器修复把该 link 从 base 下方移到上方，跟随会使靶标出视场。不声称是真实手眼外参。
+- `scene_goose.json`：自然语言抓取演示场景。Astra 光心严格取 CAD 真值 `[-0.0001, 0.0564, 0.1093]` m（Astra link 原点，见 `FACTS.md` 第 13 行与 xacro 正解），相对底盘固定；朝向按「相机在鹅头能俯视桌面」设为朝前下方，**手眼外参未标定**，`note` 字段有出处。物体是立在桌面的 40×14×160 mm 块，底面落 z=0，抓上部 z=0.13。由 `pc/rua_esp/grasp_demo.py` 使用。
 
 **相机相对底盘固定**：Astra 挂在自己的 link 上，世界朝向只随底盘 yaw 变，不随任何臂关节（含 joint_6）转动。joint_6 是臂末端云台，不是相机云台。
 
@@ -27,7 +28,8 @@ python pc/twin/server.py --scene pc/twin/scene_mobility.json --view-port 8899
 - 臂指令：UDP `127.0.0.1:8888`，紧凑 JSON，见 `wire.py`；需要 `enable` 后发 `joint_goal`，约 100 ms 续发。
 - 底盘指令：UDP `127.0.0.1:4210` 或组播 `239.255.42.99:4210`，11 字节 `AUT1` 包；序号递增、左右 ±1000、armed 位。300 ms 无有效包即停车，语义与 `chassis/src/main.rs` 一致。
 - `--disable-chassis` 保留收包但屏蔽执行，用于任务 T 的反证。
-- 观测：`http://127.0.0.1:8899/state`（含 `chassis`、`base_pose`、臂遥测）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览）。
+- 观测：`http://127.0.0.1:8899/`（实时画面 + 状态面板，可切换总览 / Astra 视角）、`/state`（含 `chassis`、`base_pose`、臂遥测、物体位姿）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览 MJPEG）、`/stream_astra.mjpg`（Astra 机器人视角 MJPEG）。
+- 复位：`GET http://127.0.0.1:8899/reset` 把物理场景恢复到初始状态，用于演示每轮从同一起点开始。复位在孪生主循环线程内执行，符合 MuJoCo 渲染/物理的线程约束。
 
 发送直行示例：
 
