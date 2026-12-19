@@ -35,7 +35,7 @@ python pc/twin/server.py --scene pc/twin/scene_mobility.json --view-port 8899
 - 臂指令：UDP `127.0.0.1:8888`，紧凑 JSON，见 `wire.py`；需要 `enable` 后发 `joint_goal`，约 100 ms 续发。
 - 底盘指令：UDP `127.0.0.1:4210` 或组播 `239.255.42.99:4210`，11 字节 `AUT1` 包；序号递增、左右 ±1000、armed 位。300 ms 无有效包即停车，语义与 `chassis/src/main.rs` 一致。
 - `--disable-chassis` 保留收包但屏蔽执行，用于任务 T 的反证。
-- 观测：`http://127.0.0.1:8899/`（实时画面 + 状态面板，可切换总览 / Astra 视角）、`/state`（含 `chassis`、`base_pose`、臂遥测、物体位姿）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览 MJPEG）、`/stream_astra.mjpg`（Astra 机器人视角 MJPEG）。`/capture?camera=astra&depth=0` 不渲染整帧深度，npz 不含 `depth_m`，供近场纯 RGB 契约验收；两种模式都带 `T_base_from_optical`（同一锁内取车身与光心位姿）、`captured_at` 与 `depth_rendered`。
+- 观测：`http://127.0.0.1:8899/`（实时画面 + 状态面板，可切换总览 / Astra 视角）、`/state`（含 `chassis`、`base_pose`、臂遥测、物体位姿）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览 MJPEG）、`/stream_astra.mjpg`（Astra 机器人视角 MJPEG）。`/capture?camera=astra&depth=0` 不渲染整帧深度，npz 不含 `depth_m`，供近场纯 RGB 契约验收；两种模式都带 `T_base_from_optical`（同一锁内取车身与光心位姿）、`captured_at`、`capture_clock=host_monotonic` 与 `depth_rendered`。`captured_at` 取渲染瞬间的孪生本机单调钟，与 PC 侧观测过期判定同一时基，不是墙钟或帧计数器。
 - 复位：`GET http://127.0.0.1:8899/reset` 把物理场景恢复到初始状态，用于演示每轮从同一起点开始。复位在孪生主循环线程内执行，符合 MuJoCo 渲染/物理的线程约束。
 
 发送直行示例：

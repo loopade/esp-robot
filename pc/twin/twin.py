@@ -153,8 +153,10 @@ class Twin:
         cam_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, camera)
         if cam_id < 0:
             raise ValueError('没有相机 %s' % camera)
-        captured_at = time.time()
         with self.lock:
+            # 采集时刻用本机单调钟（与 PC 侧过期判定同一时基），在渲染瞬间取；
+            # 不用墙钟、不用帧计数器，也不用接收时间。
+            captured_at = time.monotonic()
             width, height = self.calib['width'], self.calib['height']
             renderer = self._renderer(width, height)
             renderer.update_scene(self.data, camera=cam_id, scene_option=self._option)
@@ -182,8 +184,8 @@ class Twin:
         base_from_optical = np.linalg.inv(world_from_base) @ transform
         return dict(rgb=rgb, depth_m=depth, intrinsic_K=self.intrinsic(),
                     T_world_from_optical=transform, T_base_from_optical=base_from_optical,
-                    captured_at=captured_at, camera=camera,
-                    calibration_id=self.calib['calibration_id'])
+                    captured_at=captured_at, capture_clock='host_monotonic',
+                    camera=camera, calibration_id=self.calib['calibration_id'])
 
     def intrinsic(self):
         return np.array([[self.calib['fx'], 0, self.calib['cx']],

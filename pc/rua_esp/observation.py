@@ -38,6 +38,8 @@ DEFAULT_CALIBRATION = os.path.normpath(
 
 # 实时观测过期预算初值（GOOSE_ARCHITECTURE.md 第 7、9 节建议值，可配置）。
 DEFAULT_EXPIRE_BUDGET_S = 0.3
+# 采集时间与本地钟之间允许的小幅负偏差（同机调度抖动）；再负即判时基不符。
+CLOCK_FUTURE_TOLERANCE_S = 0.05
 # 点选邻域与深度聚类阈值：初始试验值，按实测误差与抓取容差再定，不是物理极限。
 PATCH_RADIUS = 4
 MIN_VALID_PIXELS = 8
@@ -90,11 +92,12 @@ def load_calibration_profiles(path=DEFAULT_CALIBRATION):
             'path': os.path.abspath(path),
             'profiles': {
                 'twin_render': {
-                    'K': k_depth, 'distortion': None, 'model': 'pinhole_no_distortion',
+                    'K': k_depth, 'image_size': [int(depth['height']), int(depth['width'])],
+                    'distortion': None, 'model': 'pinhole_no_distortion',
                     'note': 'pc/twin/mjcf.py:load_calibration uses depth intrinsics for '
                             'rendered RGB-D'},
                 'astra_color': {
-                    'K': k_color,
+                    'K': k_color, 'image_size': [int(color['height']), int(color['width'])],
                     'distortion': _opencv_distortion(color['distortion']),
                     'model': 'radtan_opencv',
                     'note': 'factory colour intrinsics and distortion (OpenCV order)'},
@@ -115,8 +118,10 @@ class Frame:
     distortion: np.ndarray | None = None
     extrinsics_id: str | None = None
     extrinsics_status: str = 'missing'
+    origin_kind: str | None = None
     captured_at: float | None = None
     received_at: float = 0.0
+    capture_latency_s: float | None = None
     capture_clock: str = 'unknown'
     camera: str = 'astra'
     depth_rendered: bool = False
@@ -139,6 +144,12 @@ class Frame:
                 raise ValueError('T_base_from_optical 必须为 4x4')
         if self.distortion is not None:
             self.distortion = np.asarray(self.distortion, dtype=np.float64)
+        if self.captured_at is not None:
+            self.captured_at = float(self.captured_at)
+            if not np.isfinite(self.captured_at):
+                raise ValueError('captured_at 必须为有限数')
+        # 原始数据来源（回放保留录制时的 twin/robot 身份）；默认取当前来源。
+        self.origin_kind = self.origin_kind or self.source_kind
         self.extrinsics_status = self.extrinsics_status or 'missing'
         self.rgb_sha256 = hashlib.sha256(
             np.ascontiguousarray(self.rgb).tobytes()).hexdigest()
@@ -150,6 +161,7 @@ class Frame:
 
 class ReplayClock:
     """回放模拟时钟：只在显式推进时前进，保证同一录制重跑结果确定。"""
+    clock_kind = 'replay_clock'
 
     def __init__(self, start=0.0):
         self._t = float(start)
@@ -192,8 +204,10 @@ class TwinFrameSource:
             extrinsics_id='twin_scene_mount_assumed',
             extrinsics_status=('simulation_assumed'
                                if raw.get('T_base_from_optical') is not None else 'missing'),
+            origin_kind='twin',
             captured_at=raw.get('captured_at'),
-            capture_clock='host_wall_clock', camera=self.camera,
+            capture_clock=raw.get('capture_clock', 'host_wall_clock'),
+            camera=self.camera,
             depth_rendered=bool(raw.get('depth_rendered')),
             depth_disabled_reason=None if include_depth else 'near_field_rgb_only')
 
@@ -254,6 +268,13 @@ class ReplayFrameSource:
         if bgr is None:
             raise ValueError('回放 RGB 解码失败: %s' % meta['rgb'])
         rgb = np.ascontiguousarray(bgr[:, :, ::-1])
+        # 证据校验：清单里的 rgb_sha256 必须与实际解码出的 RGB 一致，否则拒绝该帧
+        # （不读深度、不发布三维点）。
+        expected_sha = meta.get('rgb_sha256')
+        actual_sha = hashlib.sha256(rgb.tobytes()).hexdigest()
+        if expected_sha != actual_sha:
+            raise ValueError('回放帧 %s 的 rgb_sha256 与清单不符（期望 %s，实际 %s）'
+                             % (meta.get('frame_id') or self.index, expected_sha, actual_sha))
         depth = None
         reason = None
         if include_depth:
@@ -270,6 +291,9 @@ class ReplayFrameSource:
             reason = 'rgb_only_look_mode'
         t = meta.get('T_base_from_optical')
         distortion = meta.get('distortion')
+        # 回放用回放时钟：帧的采集时刻记在回放时基上，同一录制重放结果确定。
+        captured_at = float(self.clock())
+        source = self.manifest.get('source') or {}
         return Frame(
             frame_id=meta.get('frame_id') or 'frame-%06d' % (self.index + 1),
             source_kind='replay',
@@ -282,8 +306,9 @@ class ReplayFrameSource:
             distortion=None if distortion is None else np.asarray(distortion, dtype=np.float64),
             extrinsics_id=meta.get('extrinsics_id'),
             extrinsics_status=meta.get('extrinsics_status', 'missing'),
-            captured_at=meta.get('captured_at'),
-            capture_clock='session_clock', camera=meta.get('camera', 'astra'),
+            origin_kind=source.get('origin_kind') or source.get('kind'),
+            captured_at=captured_at, capture_clock='replay_clock',
+            camera=meta.get('camera', 'astra'),
             depth_rendered=bool(meta.get('depth_rendered', bool(meta.get('depth')))),
             depth_disabled_reason=reason)
 
@@ -322,6 +347,7 @@ class ObservationUnit:
             raise ValueError('look mode 只能是 rgb 或 rgbd')
         frame = self.source.capture(include_depth=(mode == 'rgbd'))
         frame.received_at = float(self.clock())
+        frame.capture_latency_s = self._capture_latency(frame, frame.received_at)
         key = (frame.calibration_id, frame.calibration_mode)
         if self._prev_calibration_key is not None and key != self._prev_calibration_key:
             self.invalidate_all('calibration_changed')
@@ -331,8 +357,25 @@ class ObservationUnit:
         if len(self.frames) > 16:
             for old in list(self.frames)[:-16]:
                 self.frames.pop(old, None)
+        # 实时层只服务当前证据帧：旧帧的三维点退到历史（失效记录），不再作为当前有效点。
+        self._supersede_live(frame.frame_id)
         self.active_observations()
         return self._look_payload(frame, mode)
+
+    def _capture_latency(self, frame, received_at):
+        """采集→到达的延迟（秒）。采集时间必须来自帧本身，不能用计数器或到达时间代填。
+
+        * 同机单调钟 / 回放时钟：到达时刻 - 采集时刻；
+        * 墙钟采集时间戳（如 SDK epoch 时间）：仅在到达瞬间与墙钟比较一次，之后
+          接收后的过期仍由控制端自身单调时钟推进（GOOSE_ARCHITECTURE.md 第 6 节）。
+        """
+        if frame.captured_at is None:
+            return None
+        if frame.capture_clock == 'host_wall_clock':
+            if self._clock_name() != 'host_monotonic':
+                return None
+            return float(time.time() - frame.captured_at)
+        return float(received_at - frame.captured_at)
 
     def locate(self, *, point=None, box=None, text=None, target_id=None):
         now = float(self.clock())
@@ -342,8 +385,14 @@ class ObservationUnit:
         frame = self.last_frame
         self._obs_seq += 1
         obs_id = 'obs-%06d' % self._obs_seq
-        age = max(0.0, now - frame.received_at)
-        expires_at = frame.received_at + self.expire_budget_s
+        received_at = frame.received_at
+        latency = frame.capture_latency_s
+        post_receipt = max(0.0, now - received_at)
+        if latency is None or not np.isfinite(latency):
+            age = None
+        else:
+            age = max(0.0, float(latency)) + post_receipt
+        expires_at = received_at + max(0.0, self.expire_budget_s - max(0.0, latency or 0.0))
         record = {
             'schema': SCHEMA, 'tool': 'locate', 'observation_id': obs_id,
             'target_id': target_id, 'selection': None,
@@ -359,9 +408,14 @@ class ObservationUnit:
                            'usable': False},
             'source': {'kind': frame.source_kind, 'session_id': frame.session_id,
                        'camera': frame.camera, 'depth_source': None},
-            'time': {'captured_at': frame.captured_at,
-                     'received_at': _round(frame.received_at, 6),
-                     'observed_at': _round(now, 6), 'age_s': _round(age, 4),
+            'time': {'captured_at': _round(frame.captured_at, 6),
+                     'received_at': _round(received_at, 6),
+                     'observed_at': _round(now, 6),
+                     'capture_latency_s': (_round(latency, 4)
+                                           if latency is not None else None),
+                     'post_receipt_s': _round(post_receipt, 4),
+                     'age_s': _round(age, 4) if age is not None else None,
+                     'capture_clock': frame.capture_clock,
                      'clock': self._clock_name()},
             'error_range_m': None, 'error_range_basis': None,
             'valid_until': _round(expires_at, 6),
@@ -401,12 +455,24 @@ class ObservationUnit:
                 record['target_id'] = 'target-%s-box-%d_%d_%d_%d' % (
                     frame.frame_id, x0, y0, x1, y1)
 
-        # 帧过期：按采集时刻（到达单调时基）起算，过期帧不发布三维点。
+        # 时效：采集时刻起算。先看采集→到达延迟，再看接收后本地钟经过的时间；
+        # 时基缺失/未来时间戳都拒绝，不用到达时间顶替采集时间。
+        if frame.captured_at is None:
+            record['reject_reason'] = 'capture_time_missing'
+            return self._finish_reject(record)
+        if latency is None:
+            record['reject_reason'] = 'capture_clock_incompatible'
+            return self._finish_reject(record)
+        if latency < -CLOCK_FUTURE_TOLERANCE_S:
+            record['reject_reason'] = 'capture_time_in_future'
+            return self._finish_reject(record)
         if age > self.expire_budget_s:
             record['reject_reason'] = 'stale_frame'
             self.invalidations.append({'observation_id': obs_id, 'target_id': record['target_id'],
                                        'frame_id': frame.frame_id, 'reason': 'stale_frame',
                                        'invalidated_at': _round(now, 6),
+                                       'capture_latency_s': _round(latency, 4),
+                                       'post_receipt_s': _round(post_receipt, 4),
                                        'age_s': _round(age, 4)})
             return self._finish_reject(record)
 
@@ -424,7 +490,8 @@ class ObservationUnit:
             record['reject_reason'] = frame.depth_disabled_reason or 'no_current_depth'
             return self._register_live(record, expires_at)
 
-        stats, reason, pixel = self._analyze_depth(frame, roi)
+        anchor = selection['point_uv'] if selection['mode'] == 'point' else None
+        stats, reason, pixel = self._analyze_depth(frame, roi, anchor)
         record['depth'] = stats
         record['source']['depth_source'] = 'current_frame_depth'
         if reason is not None:
@@ -458,9 +525,16 @@ class ObservationUnit:
                 'method': 'axial_z_backprojection',
                 'pixel_uv': point_optical['pixel_uv'],
             }
-            record['base_frame_withheld_reason'] = (
-                'extrinsics_missing' if frame.T_base_from_optical is None
-                else 'extrinsics_unverified')
+            if frame.T_base_from_optical is None:
+                withheld = 'extrinsics_missing'
+            elif extrinsics_public['status'] in ('invalid_matrix', 'invalid_rotation'):
+                withheld = 'extrinsics_invalid'
+            elif (frame.extrinsics_status == 'simulation_assumed'
+                  and frame.origin_kind != 'twin'):
+                withheld = 'extrinsics_simulation_assumed_not_allowed_for_source'
+            else:
+                withheld = 'extrinsics_unverified'
+            record['base_frame_withheld_reason'] = withheld
         record['error_range_m'] = stats['depth_spread_m']
         record['error_range_basis'] = (
             'roi_depth_p95_minus_p05_not_validated_accuracy')
@@ -476,11 +550,8 @@ class ObservationUnit:
             entry = self.live[obs_id]
             if now > entry['expires_at']:
                 del self.live[obs_id]
-                self.invalidations.append({
-                    'observation_id': obs_id, 'target_id': entry['target_id'],
-                    'frame_id': entry['frame_id'], 'reason': 'expired',
-                    'invalidated_at': _round(now, 6),
-                    'age_s': _round(now - entry['received_at'], 4)})
+                self.invalidations.append(self._invalidation(
+                    obs_id, entry, 'expired', now))
             else:
                 item = {'observation_id': obs_id, 'target_id': entry['target_id'],
                         'frame_id': entry['frame_id'], 'status': entry['status'],
@@ -497,19 +568,42 @@ class ObservationUnit:
         if entry is None:
             return False
         now = float(self.clock())
-        self.invalidations.append({
-            'observation_id': observation_id, 'target_id': entry['target_id'],
-            'frame_id': entry['frame_id'], 'reason': reason,
-            'invalidated_at': _round(now, 6),
-            'age_s': _round(now - entry['received_at'], 4)})
+        self.invalidations.append(self._invalidation(observation_id, entry, reason, now))
         return True
 
     def invalidate_all(self, reason):
         for obs_id in list(self.live):
             self.invalidate(obs_id, reason)
 
+    def _supersede_live(self, current_frame_id):
+        """新证据帧绑定后，旧帧的实时项退到失效/历史记录（保留原三维点供追溯）。"""
+        now = float(self.clock())
+        for obs_id in list(self.live):
+            entry = self.live[obs_id]
+            if entry['frame_id'] == current_frame_id:
+                continue
+            del self.live[obs_id]
+            self.invalidations.append(self._invalidation(
+                obs_id, entry, 'superseded_by_new_look', now))
+
+    def _invalidation(self, observation_id, entry, reason, now):
+        age = (max(0.0, entry['capture_latency_s'] or 0.0)
+               + max(0.0, now - entry['received_at']))
+        return {'observation_id': observation_id, 'target_id': entry['target_id'],
+                'frame_id': entry['frame_id'], 'reason': reason,
+                'invalidated_at': _round(now, 6),
+                'capture_latency_s': _round(entry['capture_latency_s'], 4),
+                'post_receipt_s': _round(max(0.0, now - entry['received_at']), 4),
+                'age_s': _round(age, 4),
+                'point_3d': entry.get('point_3d'),
+                'pixel_region': entry.get('pixel_region'),
+                'reject_reason': entry.get('reject_reason')}
+
     # ---- 内部 ----
     def _clock_name(self):
+        kind = getattr(self.clock, 'clock_kind', None)
+        if isinstance(kind, str) and kind:
+            return kind
         if self.clock is time.monotonic:
             return 'host_monotonic'
         if isinstance(self.clock, ReplayClock):
@@ -529,9 +623,15 @@ class ObservationUnit:
             'schema': LOOK_SCHEMA, 'tool': 'look', 'frame_id': frame.frame_id,
             'mode': mode, 'session_id': frame.session_id,
             'source': {'kind': frame.source_kind, 'session_id': frame.session_id,
-                       'camera': frame.camera, 'capture_clock': frame.capture_clock},
-            'time': {'captured_at': frame.captured_at,
+                       'camera': frame.camera, 'capture_clock': frame.capture_clock,
+                       'origin_kind': frame.origin_kind},
+            'time': {'captured_at': (_round(frame.captured_at, 6)
+                                     if frame.captured_at is not None else None),
                      'received_at': _round(frame.received_at, 6),
+                     'capture_latency_s': (
+                         _round(frame.capture_latency_s, 4)
+                         if frame.capture_latency_s is not None else None),
+                     'capture_clock': frame.capture_clock,
                      'clock': self._clock_name()},
             'image_size': frame.image_size, 'rgb_sha256': frame.rgb_sha256,
             'calibration': {'id': frame.calibration_id, 'mode': frame.calibration_mode,
@@ -558,7 +658,11 @@ class ObservationUnit:
                 'pixel_region': None, 'calibration_id': None,
                 'depth': None, 'point_3d': None, 'point_optical': None,
                 'point_base': None, 'source': None,
-                'time': {'observed_at': _round(now, 6), 'clock': self._clock_name()},
+                'time': {'captured_at': None, 'received_at': None,
+                         'observed_at': _round(now, 6),
+                         'capture_latency_s': None, 'post_receipt_s': None,
+                         'age_s': None, 'capture_clock': None,
+                         'clock': self._clock_name()},
                 'error_range_m': None, 'reject_reason': 'no_look_frame',
                 'status': 'rejected', 'valid_until': None}
 
@@ -568,11 +672,13 @@ class ObservationUnit:
 
     def _register_live(self, record, expires_at):
         if record['status'] == 'located_3d' or record['status'] == '2d_only':
+            frame = self.last_frame
             self.live[record['observation_id']] = {
                 'target_id': record['target_id'], 'frame_id': record['evidence_frames'][0],
                 'status': record['status'], 'pixel_region': record['pixel_region'],
                 'point_3d': record['point_3d'], 'reject_reason': record['reject_reason'],
-                'received_at': self.last_frame.received_at, 'expires_at': expires_at}
+                'capture_latency_s': frame.capture_latency_s,
+                'received_at': frame.received_at, 'expires_at': expires_at}
         return record
 
     def _check_calibration(self, frame):
@@ -584,6 +690,10 @@ class ObservationUnit:
         if profile is None:
             return {'ok': False, 'reason': 'calibration_mode_unknown: %s'
                     % frame.calibration_mode}
+        size = [int(frame.rgb.shape[0]), int(frame.rgb.shape[1])]
+        if list(profile.get('image_size') or []) != size:
+            return {'ok': False, 'reason': 'calibration_image_size_mismatch: frame=%s expected=%s'
+                    % (size, profile.get('image_size'))}
         if not np.allclose(frame.intrinsic_K, profile['K'], rtol=0.0, atol=1e-3):
             return {'ok': False, 'reason': 'calibration_intrinsics_mismatch'}
         if profile['distortion'] is None:
@@ -629,20 +739,26 @@ class ObservationUnit:
                      'input_box_xyxy': [x0, y0, x1, y1]}
         return selection, (cx0, cy0, cx1, cy1)
 
-    def _analyze_depth(self, frame, roi):
+    def _analyze_depth(self, frame, roi, anchor=None):
+        """在 ROI 内按深度连续性聚类并取代表点。
+
+        * 框选（anchor=None）：整框有效像素需占比足够；多个显著簇即歧义拒绝；
+        * 点选（anchor=[u,v]）：先看点击像素自身是否有效（深度洞即拒绝，不拿邻域
+          背景顶替）；取包含点击像素深度的连续簇作为目标，要求该簇至少
+          MIN_VALID_PIXELS 个像素，不要求它是 ROI 里最大的簇（小前景可被定位）。
+        """
         x0, y0, x1, y1 = roi
         z = np.asarray(frame.depth_m[y0:y1 + 1, x0:x1 + 1], dtype=np.float64)
         valid = np.isfinite(z) & (z > 0)
         total = int(z.size)
         count = int(valid.sum())
         stats = {'available': True, 'units': 'm', 'depth_kind': 'axial_z',
+                 'selection_mode': 'point' if anchor is not None else 'box',
                  'roi_pixels': total, 'valid_pixels': count,
                  'valid_ratio': _round(count / total, 4) if total else 0.0,
                  'source': 'current_frame_depth'}
         if count == 0:
             return stats, 'no_valid_depth_roi', None
-        if count < MIN_VALID_PIXELS or count / total < MIN_VALID_RATIO:
-            return stats, 'insufficient_valid_depth', None
         rows, cols = np.nonzero(valid)
         values = z[rows, cols]
         order = np.argsort(values)
@@ -663,9 +779,21 @@ class ObservationUnit:
         stats['significant_clusters'] = len(significant)
         stats['largest_cluster_fraction'] = _round(clusters[0]['n'] / count, 4)
         stats['cluster_gap_m'] = CLUSTER_GAP_M
-        if len(significant) > 1:
-            return stats, 'depth_clusters_ambiguous', None
-        main = clusters[0]
+        if anchor is not None:
+            au, av = int(anchor[0]) - x0, int(anchor[1]) - y0
+            if not (0 <= au < z.shape[1] and 0 <= av < z.shape[0]) or not valid[av, au]:
+                return stats, 'no_valid_depth_roi', None
+            anchor_z = float(z[av, au])
+            main = next(c for c in clusters if c['lo'] <= anchor_z <= c['hi'])
+            stats['anchor_cluster_pixels'] = int(main['n'])
+            if main['n'] < MIN_VALID_PIXELS:
+                return stats, 'insufficient_valid_depth', None
+        else:
+            if count < MIN_VALID_PIXELS or count / total < MIN_VALID_RATIO:
+                return stats, 'insufficient_valid_depth', None
+            if len(significant) > 1:
+                return stats, 'depth_clusters_ambiguous', None
+            main = clusters[0]
         z_in = values[main['idx']]
         z_med = float(np.median(z_in))
         p05, p95 = float(np.percentile(z_in, 5)), float(np.percentile(z_in, 95))
@@ -716,10 +844,14 @@ class ObservationUnit:
                 or not abs(np.linalg.det(R) - 1.0) < 1e-3):
             public['status'] = 'invalid_rotation'
             return public, None
-        if frame.extrinsics_status not in ('verified', 'simulation_assumed'):
-            return public, None
-        public['usable'] = True
-        return public, T
+        if frame.extrinsics_status == 'verified':
+            public['usable'] = True
+            return public, T
+        # simulation_assumed 只对已确认来源是孪生的数据成立；实机来源沿用即扣留车身点。
+        if frame.extrinsics_status == 'simulation_assumed' and frame.origin_kind == 'twin':
+            public['usable'] = True
+            return public, T
+        return public, None
 
 
 def record_replay_session(unit, out_dir, count=1, mode='rgbd', session_id=None, note=''):
@@ -748,6 +880,7 @@ def record_replay_session(unit, out_dir, count=1, mode='rgbd', session_id=None, 
             'frame_id': frame.frame_id,
             'rgb': rgb_rel, 'depth': depth_rel,
             'captured_at': frame.captured_at,
+            'capture_clock': frame.capture_clock,
             'intrinsic_K': frame.intrinsic_K.tolist(),
             'T_base_from_optical': (None if frame.T_base_from_optical is None
                                     else frame.T_base_from_optical.tolist()),
@@ -766,8 +899,8 @@ def record_replay_session(unit, out_dir, count=1, mode='rgbd', session_id=None, 
         'schema': SESSION_SCHEMA,
         'session_id': session_id or os.path.basename(out_dir),
         'recorded_at': time.time(),
-        'source': {'kind': frame.source_kind, 'session_id': frame.session_id,
-                   'note': note},
+        'source': {'kind': frame.source_kind, 'origin_kind': frame.origin_kind,
+                   'session_id': frame.session_id, 'note': note},
         'frames': frames,
     }
     with open(os.path.join(out_dir, 'manifest.json'), 'w', encoding='utf-8') as handle:

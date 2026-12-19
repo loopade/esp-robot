@@ -353,6 +353,7 @@ def make_http(service, port):
                     calibration_id=np.array(capture['calibration_id']),
                     camera=np.array(capture['camera']),
                     captured_at=np.float64(capture['captured_at']),
+                    capture_clock=np.array(capture.get('capture_clock', 'host_wall_clock')),
                     depth_rendered=np.bool_(capture['depth_m'] is not None))
                 if capture['depth_m'] is not None:
                     payload['depth_m'] = capture['depth_m']

@@ -359,16 +359,25 @@ class EspBackend:
         self.capture_count += 1
         frame = self.camera_source.capture(include_depth=self.depth_enabled)
         name = (cameras or [CAM])[0]
+        # 采集时刻必须来自相机帧本身（不能用 capture_count 之类计数器或到达时刻）；
+        # 相机源未声明时基时按墙钟时间戳处理（_capture_latency 在到达瞬间比较一次）。
+        captured_at = frame.get('captured_at')
+        if captured_at is None:
+            raise RuntimeError('相机帧缺少采集时刻 captured_at，拒绝发布无时间长度的快照')
+        captured_at = float(captured_at)
+        capture_clock = frame.get('capture_clock', 'host_wall_clock')
         camera_frame = CameraFrame(
             rgb=frame['rgb'], depth_m=frame['depth_m'], intrinsic_K=frame['intrinsic_K'],
             T_world_from_optical=frame['T_world_from_optical'],
             calibration={'id': frame['calibration_id'], 'source': 'twin-render',
+                         'source_kind': 'twin',
                          'mode': 'twin_render', 'extrinsics_status': 'simulation_assumed',
                          'extrinsics_id': 'twin_scene_mount_assumed',
+                         'capture_clock': capture_clock,
                          'T_base_from_optical': (None if frame.get('T_base_from_optical') is None
                                                  else frame['T_base_from_optical'].tolist())}).freeze()
         return CapturedObservation(episode_id=self.episode_id, state_version=self.state_version,
-                                   captured_at=float(self.capture_count),
+                                   captured_at=captured_at,
                                    state=self.read_state().model_dump(),
                                    cameras={name: camera_frame})
 

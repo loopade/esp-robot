@@ -11,7 +11,8 @@
   * 判定性：深度关断仍给三维、标定错仍发布车身点、回放丢深度/位姿、真值容差过宽等
     根假设若错，相应检查必然 FAIL（见 falsification 与各拒绝用例）。
 
-输出默认写到工作区 .workbuddy/tmp/observation_fp/，不写桌面。
+输出写到工作区 .workbuddy/tmp/observation_fp/ 下每次新建的唯一运行目录，不写桌面；
+不按端口强杀进程、不递归删除既有输出，只关闭本次启动的孪生进程。
 """
 from __future__ import annotations
 
@@ -20,8 +21,10 @@ import copy
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -40,6 +43,8 @@ from camera import TwinCamera  # noqa: E402
 TARGET = 'landmark_red'
 PIXEL = [316, 252]
 POINT_TOLERANCE_M = 0.005
+PREFERRED_PORTS = (8899,)
+PORT_SCAN_RANGE = range(8900, 8920)
 
 
 class ManualClock:
@@ -58,52 +63,81 @@ def _url(port, path):
     return 'http://127.0.0.1:%d%s' % (port, path)
 
 
-def _listen_pids(port):
+def _port_free(port):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        out = subprocess.check_output(['netstat', '-ano'], text=True,
-                                      encoding='utf-8', errors='ignore')
+        sock.bind(('127.0.0.1', int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def _choose_port(requested=None):
+    """选监听端口：显式端口被占用就明确报错退出；未指定则自动换空闲端口。"""
+    if requested is not None:
+        if not _port_free(requested):
+            raise RuntimeError('端口 %d 已被占用；本脚本不会终止其他进程，请换 --port 或去掉该参数'
+                               % int(requested))
+        return int(requested)
+    for port in tuple(PREFERRED_PORTS) + tuple(PORT_SCAN_RANGE):
+        if _port_free(port):
+            return int(port)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(('127.0.0.1', 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
+
+
+def _stop_process(proc):
+    """只收尾自己启动的子进程。"""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
     except Exception:
-        return set()
-    pids = set()
-    for line in out.splitlines():
-        if (':%d ' % port) in line and 'LISTENING' in line:
-            token = line.strip().split()[-1]
-            if token.isdigit() and int(token) != os.getpid():
-                pids.add(int(token))
-    return pids
-
-
-def _stop_port(port):
-    for pid in _listen_pids(port):
-        subprocess.run(['taskkill', '/PID', str(pid), '/F'],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    end = time.time() + 5
-    while time.time() < end and _listen_pids(port):
-        time.sleep(0.2)
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
 
 
 def _start_twin(scene, port, log_path):
-    _stop_port(port)
+    """启动孪生并等它就绪；启动异常时也关闭自己的进程与日志。"""
     log = open(log_path, 'w', encoding='utf-8')
-    proc = subprocess.Popen([sys.executable, 'server.py', '--scene', scene,
-                             '--view-port', str(port)],
-                            cwd=str(TWIN_DIR), stdout=log, stderr=subprocess.STDOUT)
-    end = time.time() + 45
-    last = None
-    while time.time() < end:
-        if proc.poll() is not None:
-            break
+    proc = None
+    try:
+        proc = subprocess.Popen([sys.executable, 'server.py', '--scene', scene,
+                                 '--view-port', str(port)],
+                                cwd=str(TWIN_DIR), stdout=log, stderr=subprocess.STDOUT)
+        end = time.time() + 45
+        last = None
+        while time.time() < end:
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(_url(port, '/state'), timeout=1) as reply:
+                    state = json.loads(reply.read().decode('utf-8'))
+                last = state
+                if 'landmark_red' in (state.get('objects') or {}):
+                    return proc, log
+            except Exception:
+                pass
+            time.sleep(0.3)
+        raise RuntimeError('孪生没有就绪（scene=%s port=%d）：%s' % (
+            scene, port, (last or {}).get('objects')))
+    except BaseException:
+        _stop_process(proc)
         try:
-            with urllib.request.urlopen(_url(port, '/state'), timeout=1) as reply:
-                state = json.loads(reply.read().decode('utf-8'))
-            last = state
-            if 'landmark_red' in (state.get('objects') or {}):
-                return proc, log
+            log.close()
         except Exception:
             pass
-        time.sleep(0.3)
-    raise RuntimeError('孪生没有就绪（scene=%s port=%d）：%s' % (
-        scene, port, (last or {}).get('objects')))
+        raise
 
 
 def _ray_box_error(rec, frame, scene_path, target=TARGET):
@@ -151,7 +185,7 @@ class Report:
 
 def _clone_session(src, dst):
     if os.path.exists(dst):
-        shutil.rmtree(dst)
+        raise FileExistsError('拒绝覆盖既有目录: %s' % dst)
     shutil.copytree(src, dst)
     return dst
 
@@ -164,29 +198,26 @@ def _edit_manifest(session_dir, editor):
 
 
 def _far_locate(session_dir, depth_enabled=True, **kwargs):
-    unit = obs.ObservationUnit(obs.ReplayFrameSource(session_dir, depth_enabled=depth_enabled),
-                               clock=ManualClock())
+    unit = obs.ObservationUnit(obs.ReplayFrameSource(session_dir, depth_enabled=depth_enabled))
     look = unit.look('rgbd')
     rec = unit.locate(**kwargs)
     return unit, look, rec
 
 
-def run(port=8899, out_dir=None):
+def run(port=None, out_dir=None):
+    chosen_port = _choose_port(port)
     out = Path(out_dir or (ROOT / '.workbuddy' / 'tmp' / 'observation_fp')).resolve()
-    work = out / 'verify'
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix='verify-', dir=str(out))).resolve()
     report = Report()
     scene = str(TWIN_DIR / 'scene_mobility.json')
     proc = log = None
     try:
-        proc, log = _start_twin('scene_mobility.json', port, str(work / 'twin.log'))
-        base_url = 'http://127.0.0.1:%d' % port
+        proc, log = _start_twin('scene_mobility.json', chosen_port, str(work / 'twin.log'))
+        base_url = 'http://127.0.0.1:%d' % chosen_port
 
         # ---- 1. 孪生远场：同一目标的 RGB-D 直接测量 ----
-        clock = ManualClock(0.0)
-        unit = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'), clock=clock)
+        unit = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'))
         look = unit.look('rgbd')
         frame = unit.last_frame
         rec = unit.locate(point=PIXEL, target_id=TARGET)
@@ -253,8 +284,8 @@ def run(port=8899, out_dir=None):
         live_rec = unit.locate(point=PIXEL, target_id=TARGET)
         live_frame = unit.last_frame
         manifest = json.loads((session / 'manifest.json').read_text(encoding='utf-8'))
-        unit_rep = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True),
-                                       clock=ManualClock())
+        unit_rep = obs.ObservationUnit(
+            obs.ReplayFrameSource(str(session), depth_enabled=True))
         look_rep = unit_rep.look('rgbd')
         rec_rep = unit_rep.locate(point=PIXEL, target_id=TARGET)
         json.dumps(rec_rep, ensure_ascii=False)
@@ -285,11 +316,10 @@ def run(port=8899, out_dir=None):
                      {'error_mm': round(err_rep_mm, 3)})
 
         # ---- 3. 近场：关闭整帧深度后的对照 ----
-        unit_nf = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'),
-                                      clock=ManualClock())
+        unit_nf = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'))
         look_nf = unit_nf.look('rgb')
         rec_nf = unit_nf.locate(point=PIXEL, target_id=TARGET)
-        with urllib.request.urlopen(_url(port, '/capture?camera=astra&depth=0'),
+        with urllib.request.urlopen(_url(chosen_port, '/capture?camera=astra&depth=0'),
                                     timeout=5) as reply:
             raw_nf = np.load(__import__('io').BytesIO(reply.read()), allow_pickle=False)
             raw_keys = list(raw_nf.keys())
@@ -311,7 +341,7 @@ def run(port=8899, out_dir=None):
                      {'reason': rec_nf['reject_reason'],
                       'pixel_region': rec_nf['pixel_region']})
         unit_rnf = obs.ObservationUnit(
-            obs.ReplayFrameSource(str(session), depth_enabled=False), clock=ManualClock())
+            obs.ReplayFrameSource(str(session), depth_enabled=False))
         look_rnf = unit_rnf.look('rgb')
         rec_rnf = unit_rnf.locate(point=PIXEL, target_id=TARGET)
         replay_depth_refused = False
@@ -332,7 +362,7 @@ def run(port=8899, out_dir=None):
         session_nodepth = _clone_session(str(session), str(work / 'session_no_depth_file'))
         os.remove(str(Path(session_nodepth) / 'frames' / 'frame-000.npy'))
         unit_nd = obs.ObservationUnit(
-            obs.ReplayFrameSource(session_nodepth, depth_enabled=False), clock=ManualClock())
+            obs.ReplayFrameSource(session_nodepth, depth_enabled=False))
         look_nd = unit_nd.look('rgb')
         rec_nd = unit_nd.locate(point=PIXEL, target_id=TARGET)
         report.check('near_replay_never_reads_depth_file',
@@ -389,8 +419,7 @@ def run(port=8899, out_dir=None):
                      {'reason': r_hole['reject_reason'],
                       'depth': r_hole['depth']})
         # 4d 深度簇歧义：框选横跨目标与背景
-        unit_amb = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True),
-                                       clock=ManualClock())
+        unit_amb = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True))
         unit_amb.look('rgbd')
         r_amb = unit_amb.locate(box=[280, 230, 350, 400], target_id=TARGET)
         report.check('reject_depth_clusters_ambiguous',
@@ -401,12 +430,11 @@ def run(port=8899, out_dir=None):
                      and r_amb['pixel_region'] is not None,
                      {'reason': r_amb['reject_reason'],
                       'clusters': r_amb['depth']['significant_clusters']})
-        # 4e 过期帧：超过 300 ms 预算后不发布三维点，重新 look 后恢复
-        clock_stale = ManualClock(0.0)
-        unit_stale = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'),
-                                         clock=clock_stale)
+        # 4e 过期帧：接收后经过超过 300 ms 预算即拒绝三维点，重新 look 后恢复
+        unit_stale = obs.ObservationUnit(obs.TwinFrameSource(base_url, 'astra'))
         look_stale = unit_stale.look('rgbd')
-        clock_stale.advance(0.4)
+        latency = unit_stale.last_frame.capture_latency_s
+        time.sleep(0.35)
         r_stale = unit_stale.locate(point=PIXEL, target_id=TARGET)
         look_fresh = unit_stale.look('rgbd')
         r_fresh = unit_stale.locate(point=PIXEL, target_id=TARGET)
@@ -415,10 +443,14 @@ def run(port=8899, out_dir=None):
                      and r_stale['reject_reason'] == 'stale_frame'
                      and r_stale['point_3d'] is None
                      and r_stale['pixel_region'] is not None
-                     and abs(r_stale['time']['age_s'] - 0.4) < 1e-3
+                     and abs(r_stale['time']['capture_latency_s'] - latency) < 1e-3
+                     and 0.32 <= r_stale['time']['post_receipt_s'] <= 1.0
+                     and r_stale['time']['age_s'] > 0.3
                      and r_fresh['status'] == 'located_3d'
                      and look_stale['frame_id'] != look_fresh['frame_id'],
                      {'stale_age_s': r_stale['time']['age_s'],
+                      'capture_latency_s': r_stale['time']['capture_latency_s'],
+                      'post_receipt_s': r_stale['time']['post_receipt_s'],
                       'fresh_status': r_fresh['status']})
         # 4f 外参缺失/未验证：不发布车身点，只保留光学系点
         noext = _clone_session(str(session), str(work / 'session_no_extrinsics'))
@@ -446,8 +478,7 @@ def run(port=8899, out_dir=None):
                       'unverified_reason': r_unver['base_frame_withheld_reason'],
                       'optical_diff_m': optical_diff})
         # 4g 非法选择
-        unit_inv = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True),
-                                       clock=ManualClock())
+        unit_inv = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True))
         unit_inv.look('rgbd')
         cases = {
             'point_out_of_frame': dict(point=[700, 252]),
@@ -465,9 +496,10 @@ def run(port=8899, out_dir=None):
         report.check('reject_invalid_selections', not bad, {'bad': bad})
 
         # ---- 5. 实时层过期与显式失效 ----
-        clock_live = ManualClock(0.0)
-        unit_live = obs.ObservationUnit(obs.ReplayFrameSource(str(session), depth_enabled=True),
-                                        clock=clock_live)
+        clock_live = obs.ReplayClock()
+        unit_live = obs.ObservationUnit(
+            obs.ReplayFrameSource(str(session), depth_enabled=True, clock=clock_live),
+            clock=clock_live)
         unit_live.look('rgbd')
         r_live = unit_live.locate(point=PIXEL, target_id=TARGET)
         active1 = unit_live.active_observations()
@@ -489,38 +521,39 @@ def run(port=8899, out_dir=None):
                      {'active_before': len(active1), 'active_after_expiry': len(active2),
                       'expired_records': len(expired), 'explicit_removed': removed})
     finally:
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        _stop_process(proc)
         if log is not None:
-            log.close()
+            try:
+                log.close()
+            except Exception:
+                pass
 
     failed = [item['name'] for item in report.cases if not item['pass']]
     summary = {'passed': len(report.cases) - len(failed),
                'total': len(report.cases), 'failed': failed,
                'tolerance_m': POINT_TOLERANCE_M}
     output = {'summary': summary, 'cases': report.cases}
-    out.mkdir(parents=True, exist_ok=True)
-    (out / 'observation_report.json').write_text(
+    report_path = work / 'observation_report.json'
+    report_path.write_text(
         json.dumps(output, ensure_ascii=False, indent=2), encoding='utf-8')
     print('SUMMARY %d/%d pass, failed=%s' % (
         summary['passed'], summary['total'], failed or 'none'))
-    print('report: %s' % (out / 'observation_report.json'))
+    print('report: %s' % report_path)
     return not failed
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--port', type=int, default=8899)
+    parser.add_argument('--port', type=int, default=None,
+                        help='指定端口；被占用则报错退出。缺省自动选空闲端口（先试 8899）')
     parser.add_argument('--out', default=None)
     args = parser.parse_args()
-    return 0 if run(args.port, args.out) else 1
+    try:
+        ok = run(args.port, args.out)
+    except RuntimeError as error:
+        print('ERROR: %s' % error, file=sys.stderr)
+        return 1
+    return 0 if ok else 1
 
 
 if __name__ == '__main__':

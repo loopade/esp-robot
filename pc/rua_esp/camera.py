@@ -41,6 +41,8 @@ class TwinCamera:
                                              if 'T_base_from_optical' in data else None),
                         captured_at=(float(data['captured_at'])
                                      if 'captured_at' in data else None),
+                        capture_clock=(str(data['capture_clock'])
+                                       if 'capture_clock' in data else 'host_wall_clock'),
                         depth_rendered=(bool(data['depth_rendered'])
                                         if 'depth_rendered' in data else ('depth_m' in data)),
                         calibration_id=str(data['calibration_id']))
