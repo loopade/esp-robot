@@ -139,7 +139,11 @@ def _roll_from_target(position, quaternion):
     因此这里不假装能对齐：取最接近的 roll，把残余夹角如实返回，交给框架的
     ``orientation_tolerance_rad`` 去判到位没到位。不静默、也不拒绝到发不出指令。
     """
-    zero = ik.solve_pose([float(v) for v in position], roll=0.0)
+    try:
+        zero = ik.solve_pose([float(v) for v in position], roll=0.0)
+    except ValueError:
+        # 位置本身无 IK 解：朝向无从对齐，由 step_pose 返回「终点无解 + 最近可达解」。
+        return 0.0, math.pi
     base = _tool_frame([zero['joint_%d' % i] for i in range(1, 7)])[0]
     relative = base.T @ _quat_to_matrix(quaternion)
     # 最大化 trace(Ry(a)ᵀ·Q) 的最优 a：对 [c,-s] 做最小二乘，等价于下面的 atan2。
@@ -264,25 +268,66 @@ class EspBackend:
             return
         self.enabled = self.link.enable()
 
+    def _unreachable_diagnostics(self, target):
+        """终点无解回执：返回限位内最近可达解与偏差，明确不下发（不静默截断）。"""
+        position = [float(v) for v in target.pose.position]
+        try:
+            roll, _ = _roll_from_target(position, target.pose.quaternion)
+        except Exception:
+            roll = 0.0
+        current = self._joints_rad()
+        current_map = {'joint_%d' % (index + 1): float(value)
+                       for index, value in enumerate(current)}
+        report = ik.solve_pose_report(position, roll=roll, current=current_map)
+        nearest = report['joints']
+        return {
+            'reason': 'pose_unreachable_within_joint_limits',
+            'ik_status': 'unreachable',
+            'solver': 'urdf_analytic_ik_with_nearest_grid',
+            'target_xyz_m': report['requested_xyz'],
+            'nearest_joints_rad': {name: float(nearest[name])
+                                   for name in ('joint_1', 'joint_2', 'joint_3',
+                                                'joint_4', 'joint_5', 'joint_6')},
+            'nearest_tool_xyz_m': report['nearest_xyz'],
+            'nearest_deviation_m': report['deviation_m'],
+            'nearest_deviation_xyz_m': report['deviation_xyz_m'],
+            'sent': False,
+        }
+
     def step_pose(self, command):
+        target = command.arms.get(ARM)
+        pose_target = target if target is not None and hasattr(target, 'pose') else None
         try:
             self.validate_commands([command], 'parallel')
         except Exception as error:
+            diagnostics = {'reason': str(error)}
+            if pose_target is not None:
+                try:
+                    diagnostics.update(self._unreachable_diagnostics(pose_target))
+                except Exception as detail:
+                    diagnostics['nearest_error'] = str(detail)
             return StepReceipt(accepted=False, state=self.read_state(),
-                               diagnostics={'reason': str(error)},
+                               diagnostics=diagnostics,
                                execution_outcome='none', stop_confirmed=True)
-        target = command.arms[ARM]
         try:
             residual_deg = None
-            if hasattr(target, 'pose'):
-                position = target.pose.position
-                roll, residual = _roll_from_target(position, target.pose.quaternion)
+            if pose_target is not None:
+                position = pose_target.pose.position
+                roll, residual = _roll_from_target(position, pose_target.pose.quaternion)
                 residual_deg = math.degrees(residual)
                 current = {name: float(value) for name, value in zip(
                     ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6'],
                     self._joints_rad())}
-                solution = ik.solve_pose([position[0], position[1], position[2]],
-                                         roll=roll, current=current)
+                report = ik.solve_pose_report(
+                    [float(position[0]), float(position[1]), float(position[2])],
+                    roll=roll, current=current)
+                if not report['reached']:
+                    diagnostics = self._unreachable_diagnostics(pose_target)
+                    diagnostics['commands_sent'] = self.link.commands_sent
+                    return StepReceipt(accepted=False, state=self.read_state(),
+                                       diagnostics=diagnostics,
+                                       execution_outcome='none', stop_confirmed=True)
+                solution = report['joints']
                 goal = [solution['joint_%d' % i] for i in range(1, 7)]
             else:
                 goal = [float(v) for v in target.joints]

@@ -65,14 +65,16 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 | `camera.py` | 相机源：孪生 HTTP RGB-D 与真机 Astra 同一返回结构 | 相机名必须进 URL，否则静默换相机 |
 | `serve.py` | 启动框架环境服务；`--no-depth` 让后续快照不渲染整帧深度 | 一般由 `grasp_demo.py` 编排，不必手起；近场纯 RGB 会话须带 `--no-depth` |
 | `grasp_demo.py` | 唯一入口：进程编排 | 不碰执行逻辑 |
-| `trajectory.py` | 抓取轨迹几何 + 夹持点→关节角换算 | 纯运动学，无仿真依赖 |
-| `ik_solver.py` | 解析 IK（位置 + roll）与 URDF 回代校验 | 模型从 junction 的正式 xacro 读入 |
+| `trajectory.py` | 抓取轨迹几何 + 夹持点→关节角换算；`nearest_tool_point` 最近可达夹持点与偏差 | 纯运动学，无仿真依赖 |
+| `ik_solver.py` | 解析 IK（位置 + roll）、`solve_pose_report` 最近可达解与三维偏差、URDF 回代校验 | 模型从 junction 的正式 xacro 读入；无解不截断 |
+| `reachability.py` | 可达性/路径干涉/停靠站位规划（Q + P + T 共享核心） | 纯几何，无仿真依赖；碰撞检查由调用方注入，未注入只报 `path_unverified` |
 | `policies/grasp.py` | 固定策略：18 个 waypoint 走 `move_joints` | 每点一次工具调用，为出帧 |
 | `rua_integrations/esp_robot/` | 框架 integration 注册 + `move_joints`、`look`/`locate` 工具 | 需 `install_integration.py` 装进 site-packages；`observation_tools.py` 需框架依赖齐全才能联调 |
 | `observation.py` | 只读观测核心：`ObservationUnit.look/locate`、孪生帧源、回放帧源、会话录制、实时层过期与失效 | 孪生与回放共用一份；字段与拒绝原因见下节 |
 | `verify_observation.py` | 只读观测验收（孪生 + 回放，不依赖 `uni_robot_agent`） | 每次在 `.workbuddy/tmp/observation_fp/` 新建唯一目录，不按端口强杀、不删既有输出 |
 | `verify_observation_regression.py` | 返工反例与脚本安全回归（选点归属/深度洞、延迟与过期、外参来源、尺寸与哈希、实时取代、端口占用与占位文件） | 需 numpy/cv2/mujoco；内含原验收复跑 |
 | `verify_observation_framework.py` | 框架 direct 工具链路验收：`ObservationTools` → `EnvironmentService` → 孪生 HTTP，覆盖默认服务与 `--no-depth` | 需已安装 `uni-robot-agent` 0.2.x，缺依赖退出码 2，不算通过 |
+| `verify_reachability.py` | Q + P + T 验收：IK 回代与最近解、路径分层与干涉、观测选站位、收臂停车重测、底盘屏蔽反证 | 仿真真值只用于独立评测，不传给规划器或观测工具 |
 | `install_integration.py` | 把 integration 复制到框架安装目录（幂等，`--check` 只比对） | 框架无 entry-point 扫描，只能放这里 |
 | `verify_adapter.py` | 适配层验收：backend 直调 + 框架 `EnvironmentService` 真实链路 | 需孪生在跑（8899） |
 | `live_view.py` | 三路实时画面汇聚（8892）：孪生总览 + 上帝视角 0401 + 第一人称鹅头 | 独占真实相机，只能单实例；见上节 |
@@ -83,6 +85,7 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 
 ```bash
 python verify_adapter.py     # 适配层被框架接受：9/9
+python verify_reachability.py  # 可达性/选站位/停车重测（Q + P + T）：16/16，缺项单列
 python grasp_demo.py         # 端到端抓取：18/18 waypoint，物体 80→322 mm
 # 只读观测按下方「只读观测复验」先检查脚本安全性
 ```
@@ -113,6 +116,30 @@ python pc/twin/verify_twin_mobility.py              # 10/10
 ```
 
 模拟相机的组件用例不能替代框架到孪生的联调，后者以 `verify_observation_framework.py` 为准。`verify_observation_framework.py` 在环境未安装 `uni-robot-agent` 时打印 `MISSING_DEPENDENCY` 并退出码 2，不得据此标记通过。
+
+## 可达性、停靠与停车重测（Q + P + T）
+
+依据 `FACTS.md`「移动操作与工具契约」与 `GOOSE_ARCHITECTURE.md` 第 5.2 节第 2 步、第 7 节任务 Q。`reachability.py` 是共享核心，只用当帧车身系观测点、URDF 解析 IK（`ik_solver.py`）与已验证抓取几何（`trajectory.py`），不含仿真真值。
+
+- **判定分层**（`plan_grasp` / `plan_from_observation`）：`insufficient_evidence`（记录非 `located_3d` 或点非 `base_link`，原因沿用观测拒绝原因/`base_frame_withheld_reason`）→ `endpoint_unreachable`（终点夹持点限位内无解，带 `endpoint.nearest_reachable`）→ `path_unreachable`（终点有解但接近 `pre`/`approach_1..7` 或抬升 `lift_1..4` 中间点无解，带 `failed_waypoint`）→ 干涉：无碰撞模型为 `path_unverified`（`no_collision_model`，不冒充 `reachable`），有模型且命中为 `path_interference`（`collision_detected_along_path`，带 `risk_segment` 与采样关节角），通过为 `reachable`。干涉检查由调用方注入，对 `stowed_to_first` 及相邻路点间关节线性插值逐点查询；验收脚本注入孪生接触查询 `TwinCollisionOracle`（仅独立评测）。
+- **最近可达解**：`ik_solver.solve_pose_report(xyz, roll, current)` 有解返回 `reached=True` 与关节解；无解在 J1–J3 限位内做 15° 粗网格 + 坐标下降，返回 `reached=False`、`reason='unreachable_within_joint_limits'`、`nearest_xyz`、`deviation_m`、`deviation_xyz_m`，关节始终在限位内、不下发。`trajectory.nearest_tool_point` 对夹持点无解时返回最近可达夹持点与偏差（工具原点可达后改用解析 IK 修正）。`backend.step_pose` 对无解位姿目标返回 `accepted=False`、`execution_outcome='none'`、`reason='pose_unreachable_within_joint_limits'` 与 `nearest_joints_rad`/`nearest_tool_xyz_m`/`nearest_deviation_m`/`nearest_deviation_xyz_m`/`sent=False`，不静默截断。
+- **选站位与停车重测**（`propose_stance`）：以 `trajectory.build()` 标称夹持点 XY `(0.240, 0.060)` 为标称工位，Z 保持观测值并由 `plan_grasp` 验证；返回 `forward_m = target.x − 0.240`、`lateral_m = target.y − 0.060`、`yaw_rad=0`。首版只支持直行停靠：横向偏差 >`0.015 m` 返回 `requires_lateral_motion`，标称工位不可达返回 `no_feasible_stance`。行驶用正常 AUT1 指令（`chassis.py`，300 ms 无有效包清零），收臂到 URDF 零位后直行、停车 disarm，再取新帧 `look` + `locate` 重新定位并重规划；新 `look` 使旧观测以 `superseded_by_new_look` 退入 `invalidations`，复核只用最终新帧。
+
+验收命令与结果（2026-12-19，本机隔离环境；报告 `runs/verify_reachability_report.json`）：
+
+```bash
+python pc/rua_esp/verify_reachability.py   # 16/16；缺项单列 bench_measured_10_reachable_poses
+```
+
+- Q1：200 组随机关节角 FK→解析 IK→FK 最大残差 `0.000000 mm`（阈值 <0.5 mm）。
+- Q2：`solve_pose_report([0.60, 0.10, 0.20])` 无解返回最近可达解，偏差 `0.3463 m`，回代残差 `0.000000 mm`，关节在限位内。
+- Q3：`[0.24, 0.055, 0.08]` 终点有解但路径中间点无解（`path_unreachable`，`failed_waypoint=pre`）。
+- Q4：同一目标无障碍 `reachable`、加障碍 `path_interference`（终点仍可达，风险段 `approach_1_to_approach_2`）。
+- T1–T6：初始观测 `located_3d` 但 `endpoint_unreachable`（最近偏差 `0.1703 m`）→ `stance_proposed`（前进 `0.2401 m`、横向 `−0.0049 m`）→ 收臂直行停车（全程最大关节偏离 `0.000°`，阈值 ≤1°）→ 新帧重定位复核 `reachable`，独立评测车身 x=`0.2390 m`、底盘 `disarmed`；旧观测 `superseded_by_new_look`，实时层仅最终观测。
+- T7 反证：屏蔽底盘执行（`chassis_enabled=False`，仍收包计数）时同一流程失败，原因 `stance_not_reached_no_observation_progress`，`chassis_ignored=61`，最终规划 `endpoint_unreachable`。
+- E1–E5：仅二维/扣留车身点 → `insufficient_evidence`；低目标标称工位不可达 → `no_feasible_stance`；横向超差 → `requires_lateral_motion`；无碰撞模型 → `path_unverified`。
+
+**缺项（不代填）**：任务 Q 要求的「10 个台架实测可达位姿全部有解」缺真机台架实测数据，报告 `missing` 单列 `bench_measured_10_reachable_poses`，不计入 16/16。场景 `pc/twin/scene_parking.json` 为仿真用（目标块世界 `[0.50, 0.06, 0.08]`，初始可见但超出臂展，非实物标定）。
 
 ## 只读观测（`look` / `locate`）
 

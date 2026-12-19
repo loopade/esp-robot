@@ -36,6 +36,7 @@
 - **抓取执行链。** 策略 → `move_joints` 工具（关节角序列，非开度）→ EnvironmentService → `ArmLink` UDP 紧凑 JSON → 孪生或真机。框架自带的 `grasp` 工具是开度语义，本臂夹爪 `fixed` 无开度反馈，不适用。出处 `pc/rua_esp/README.md`、`pc/rua_esp/backend.py`。
 - **不结单。** 环境侧没有物体位姿真值与夹持力反馈，`finish()` 的 `task_success` 恒 `None`；抓取是否成功由人看 monitor 画面判定。出处 `pc/rua_esp/backend.py` 的 `finish`。
 - **IK 模型唯一来源。** `pc/rua_esp/ik_solver.py` 在导入时从 junction 的正式 xacro（`pc/arm_stack/ros2_ws/src/arm_description/urdf/机械臂.xacro`）读取限位与几何，不读副本；可用 `ARM_XACRO` 覆盖。出处 `pc/rua_esp/ik_solver.py`。
+- **可达性与停靠（Q + P + T）。** 共享核心按「终点无解 / 路径中间点无解 / 路径干涉 / 无碰撞模型 / 可达 / 证据不足」分层判定；无解返回限位内最近可达解与三维偏差，不静默截断，`backend.step_pose` 对无解位姿拒收不下发。规划只接受当帧 `base_link` 三维观测点，二维或外参扣留即拒绝；路径干涉由调用方注入碰撞模型（未注入只报 `path_unverified`，不冒充可达）。停靠位取已验证标称夹持点 XY `(0.240, 0.060)`、Z 随观测由 IK 验证；首版仅直行停靠（横向偏差 >0.015 m 拒绝 `requires_lateral_motion`），停车后须用新帧重新定位复核，旧观测以 `superseded_by_new_look` 退入历史。出处 `pc/rua_esp/reachability.py`、`verify_reachability.py`（16/16，缺项：10 个台架实测可达位姿待真机数据）、`pc/twin/scene_parking.json`。
 
 `DIGITAL_TWIN_NEXT_STEPS.md` 管理 RViz2 观测线。整机研发的当前任务入口见 `GOOSE_ARCHITECTURE.md` 第 7 节。
 

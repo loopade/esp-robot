@@ -186,6 +186,106 @@ def solve_pose(xyz, roll=0.0, current=None):
     return min(cands, key=lambda x: x[0])[1]
 
 
+# --- 最近可达解：无解时返回最近可达位姿与偏差，不静默截断 ---
+_GRID_CACHE = {}
+_GRID_STEP_DEG = 15.0
+
+
+def _tool_position(q1, q2, q3, roll=0.0, current=None):
+    current = current or {}
+    q = {'joint_1': float(q1), 'joint_2': float(q2), 'joint_3': float(q3),
+         'joint_4': float(roll),
+         'joint_5': float(current.get('joint_5', 0.0)),
+         'joint_6': float(current.get('joint_6', 0.0))}
+    return fk(q)[TOOL][1].copy()
+
+
+def _nearest_grid():
+    """J1–J3 限位内粗网格工具原点位置（与 roll/J4 无关，缓存一次）。"""
+    if _GRID_CACHE:
+        return _GRID_CACHE['q'], _GRID_CACHE['pos']
+    axes = []
+    for name in ('joint_1', 'joint_2', 'joint_3'):
+        low, high = JOINTS[name]['limit']
+        n = max(2, int(math.ceil((high - low) / math.radians(_GRID_STEP_DEG))) + 1)
+        axes.append(np.linspace(low, high, n))
+    rows = []
+    for q1 in axes[0]:
+        for q2 in axes[1]:
+            for q3 in axes[2]:
+                rows.append((q1, q2, q3, *_tool_position(q1, q2, q3)))
+    data = np.asarray(rows, dtype=np.float64)
+    _GRID_CACHE['q'] = data[:, :3]
+    _GRID_CACHE['pos'] = data[:, 3:]
+    return _GRID_CACHE['q'], _GRID_CACHE['pos']
+
+
+def _nearest_joints(xyz, roll=0.0, current=None):
+    """从限位内采样网格出发做坐标下降，返回 (最接近目标的关节弧度, 最近点, 偏差向量)。"""
+    target = np.asarray(xyz, dtype=np.float64)
+    if target.shape != (3,) or not np.isfinite(target).all():
+        raise ValueError('目标位置必须为 3 个有限数')
+    qs, positions = _nearest_grid()
+    errors = np.linalg.norm(positions - target, axis=1)
+    index = int(np.argmin(errors))
+    q = qs[index].copy()
+    best = positions[index].copy()
+    best_err = float(errors[index])
+    bounds = [JOINTS[name]['limit'] for name in ('joint_1', 'joint_2', 'joint_3')]
+    step = math.radians(5.0)
+    while step > math.radians(0.02):
+        improved = True
+        while improved:
+            improved = False
+            for axis in range(3):
+                for sign in (-1.0, 1.0):
+                    trial = q.copy()
+                    trial[axis] = max(bounds[axis][0],
+                                      min(bounds[axis][1], trial[axis] + sign * step))
+                    if trial[axis] == q[axis]:
+                        continue
+                    point = _tool_position(trial[0], trial[1], trial[2], roll=roll,
+                                           current=current)
+                    err = float(np.linalg.norm(point - target))
+                    if err < best_err - 1e-12:
+                        q, best, best_err = trial, point, err
+                        improved = True
+        step *= 0.25
+    return q, best, target - best
+
+
+def solve_pose_report(xyz, roll=0.0, current=None):
+    """工具层可达性报告：有解精确到位；无解返回最近可达关节解与偏差（不下发、不截断）。
+
+    返回字典字段：``reached``、``joints``（六关节弧度，总在限位内）、
+    ``requested_xyz``、``nearest_xyz``、``deviation_m``、``deviation_xyz_m``、
+    ``reason``（可达为 None，否则 ``unreachable_within_joint_limits``）。
+    """
+    target = np.asarray(xyz, dtype=np.float64)
+    if target.shape != (3,) or not np.isfinite(target).all():
+        raise ValueError('目标位置必须为 3 个有限数')
+    current = current or {}
+    try:
+        pose = solve_pose(target, roll=roll, current=current)
+    except ValueError:
+        q, nearest, error = _nearest_joints(target, roll=roll, current=current)
+        pose = {'joint_1': float(q[0]), 'joint_2': float(q[1]), 'joint_3': float(q[2]),
+                'joint_4': float(roll),
+                'joint_5': float(current.get('joint_5', 0.0)),
+                'joint_6': float(current.get('joint_6', 0.0))}
+        return {'reached': False, 'reason': 'unreachable_within_joint_limits',
+                'joints': pose, 'requested_xyz': target.tolist(),
+                'nearest_xyz': nearest.tolist(),
+                'deviation_m': float(np.linalg.norm(error)),
+                'deviation_xyz_m': error.tolist()}
+    achieved = fk(pose)[TOOL][1]
+    return {'reached': True, 'reason': None, 'joints': pose,
+            'requested_xyz': target.tolist(),
+            'nearest_xyz': achieved.tolist(),
+            'deviation_m': float(np.linalg.norm(achieved - target)),
+            'deviation_xyz_m': (target - achieved).tolist()}
+
+
 def verify(n=200, seed=7):
     rng = np.random.default_rng(seed)
     errs = []

@@ -273,11 +273,11 @@ PC 采用 RViz2 的标准显示插件，以整机 URDF 生成 RobotModel。桥�
 
 | 状态 | 工作与交付依据 |
 |---|---|
-| 当前执行 | **F1 + P 只读观测复验通过（2026-12-19）。** 已消除验收脚本按端口强杀与删除既有输出的风险；点选归属、采集延迟与接收后过期、来源感知外参扣留、画面尺寸与清单哈希校验、框架 `direct` 的 `rgbd → rgb` 深度隔离与旧点退入历史均已修复并纳入永久回归。结果：`verify_observation.py` 20/20、`verify_observation_regression.py` 16/16、`verify_observation_framework.py` 6/6（真实 `EnvironmentService` → 孪生 HTTP；需已安装 `uni-robot-agent` 0.2.x）、`verify_adapter.py` 9/9、`verify_twin.py` 15/15、`verify_twin_mobility.py` 10/10。下一步按第 5.2 节第 2 步「判可达与选站位（Q + P + T）」，见「后续执行」。实机误差表与安装外参仍按「按需实测」待真机采集。复验条件与命令见 `pc/rua_esp/README.md`「只读观测复验」。 |
+| 当前执行 | **Q + P + T 判可达与选站位验收通过（2026-12-19）。** `pc/rua_esp/reachability.py` 从当帧车身系观测生成候选抓点与接近/抬升路径，分层返回 `endpoint_unreachable`/`path_unreachable`/`path_interference`/`path_unverified`/`reachable`/`insufficient_evidence`；`ik_solver.solve_pose_report` 与 `trajectory.nearest_tool_point` 无解时返回限位内最近可达解与三维偏差，`backend.step_pose` 拒收无解位姿不下发（不静默截断）。`propose_stance` 按已验证标称工位选直行停靠位（横向 >0.015 m 拒绝 `requires_lateral_motion`），收臂行驶停车后用新帧重新定位复核，旧观测 `superseded_by_new_look` 退入历史。`verify_reachability.py` 16/16：Q1 200 组 FK→解析 IK→FK 最大残差 `0.000000 mm`；Q2 最近解偏差 `0.3463 m`；Q3 终点有解但路径中间点无解；Q4 终点有解但沿途干涉拒绝；T1–T6 初始可见不可达 → 选站位收臂直行停车（全程关节偏离 `0.000°`）→ 新帧复核 `reachable`；T7 屏蔽底盘执行失败并留因；E1–E5 证据不足/无站位/横向超差/无碰撞模型拒绝。缺项单列：10 个台架实测可达位姿缺真机数据，不计入通过数。契约与命令见 `pc/rua_esp/README.md`「可达性、停靠与停车重测（Q + P + T）」。回归通过：`verify_adapter.py` 9/9、`verify_twin.py` 15/15、`verify_twin_mobility.py` 10/10、`verify_observation.py` 20/20、`verify_observation_regression.py` 16/16、`verify_observation_framework.py` 6/6（框架链路用 `.workbuddy/tmp/rua-sim/pkg` 的 0.2.0 副本，本机未装到 site-packages）。 |
 | 并行研究 | **F2–F4**。按第 5.4 节比较尺度恢复、主动视差和其他位置估计。没有可靠尺度时只返回二维观测。实验筛选阈值按实测误差与抓取容差验证后再定。 |
-| 后续执行 | **Q、G 与移动操作**。按第 5.2 节先验证可达性、换站位和停车重测，再接中文指物与近场 RGB 视觉伺服。单个站位不可达时，先检验其他停靠位。机械改动须有第 8.4 节的实测依据。 |
+| 后续执行 | **G 与移动操作（换目标复测 G + P）**。按第 5.2 节第 2 步用中文指物替换点选，改变目标位置并加入同类物和遮挡，复用同一套测量与运动工具复核重新定位、追问和停止；单个站位不可达时按已验证停靠位换位。近场 RGB 视觉伺服与实机抓取待第 8.4 节实测。机械改动须有第 8.4 节的实测依据。 |
 | 暂缓 | **R 正式评测、技能复用和经验提取**。R 按第 5.2 节第 3 步启动，第 5.3 节试验待基线可复跑后开展。评测集为空只影响 R。 |
-| 按需实测 | 手机双流按第 4 节验收，发布实机车身点前按第 5 节验证对应姿态的安装外参；F1 的实机三档五点误差表待真机采集与标定后补。台架记录见 `STOP_BEHAVIOR.md` 第 6 节。以上均不阻塞只读回放与仿真。 |
+| 按需实测 | 手机双流按第 4 节验收，发布实机车身点前按第 5 节验证对应姿态的安装外参；F1 的实机三档五点误差表待真机采集与标定后补；任务 Q 的 10 个台架实测可达位姿待真机采集。台架记录见 `STOP_BEHAVIOR.md` 第 6 节。以上均不阻塞只读回放与仿真。 |
 | 需项目主人决定 | 当前无。新增事项按 `AGENTS.md` 第 9、14、15 条说明具体依赖。 |
 
 PC 直连 Astra 的录制可用于标定和算法开发（`ASTRA_CAMERA.md` 第五节）。仿真静止对照见 `FACTS.md`。先核对已有试验覆盖了什么，再补共享工具缺少的验证。观测过期预算按本节建议值试验，`ask` 和 `finish` 不作为首批测量的前置条件。

@@ -136,6 +136,88 @@ def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1
     return target
 
 
+def nearest_tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=3):
+    """夹持点目标的最接近可达解（夹持点在限位内无解时返回最近点与偏差）。
+
+    可达时与 ``tool_point`` 同一结果；无解时不抛错，而是调用
+    ``ik_solver.solve_pose_report`` 得到限位内最近可达关节解，并按夹持点
+    偏差迭代少量次数，返回最近夹持点、关节角与偏差供上层拒绝或换站位。
+    """
+    from ik_solver import solve_pose_report
+    pinch_target = np.asarray(pinch, dtype=float)
+    if pinch_target.shape != (3,) or not np.isfinite(pinch_target).all():
+        raise ValueError('夹持点必须为 3 个有限数')
+    try:
+        joints = tool_point(pinch_target, jaw_deg, roll_deg=roll_deg, seed=seed)
+        rotation, position = ik.fk({name: math.radians(value)
+                                    for name, value in joints.items()})[ik.TOOL]
+        achieved = (np.asarray(position) + PINCH_DEPTH * rotation[:, 1]
+                    + TIP_OFFSET_Z * rotation[:, 2])
+        return {'joints_deg': joints, 'nearest_pinch_m': achieved.tolist(),
+                'deviation_m': float(np.linalg.norm(pinch_target - achieved)),
+                'deviation_xyz_m': (pinch_target - achieved).tolist(),
+                'iterations': 0, 'ik_reached_tool_origin': True,
+                'reached': True, 'reason': None,
+                'requested_pinch_m': pinch_target.tolist()}
+    except ValueError:
+        pass
+    seedq = dict(seed or SEED)
+    seedq['joint_5'] = float(jaw_deg)
+    seedq = {k: math.radians(v) for k, v in seedq.items()}
+    rotation, _ = ik.fk(seedq)[ik.TOOL]
+    command = pinch_target - PINCH_DEPTH * rotation[:, 1] - TIP_OFFSET_Z * rotation[:, 2]
+    best = None
+    for iteration in range(max(1, int(iterations))):
+        report = solve_pose_report(tuple(float(v) for v in command),
+                                   roll=math.radians(roll_deg),
+                                   current={'joint_5': math.radians(jaw_deg)})
+        solution = report['joints']
+        rotation, position = ik.fk(solution)[ik.TOOL]
+        achieved = (np.asarray(position) + PINCH_DEPTH * rotation[:, 1]
+                    + TIP_OFFSET_Z * rotation[:, 2])
+        error = pinch_target - achieved
+        deviation = float(np.linalg.norm(error))
+        joints = {name: float(math.degrees(solution[name])) for name in ORDER[:4]}
+        joints['joint_5'] = float(jaw_deg)
+        joints['joint_6'] = float(math.degrees(solution.get('joint_6', 0.0)))
+        candidate = {'joints_deg': joints, 'nearest_pinch_m': achieved.tolist(),
+                     'deviation_m': deviation, 'deviation_xyz_m': error.tolist(),
+                     'iterations': iteration + 1,
+                     'ik_reached_tool_origin': bool(report['reached'])}
+        if best is None or deviation < best['deviation_m'] - 1e-12:
+            best = candidate
+        if deviation <= 1e-4:
+            break
+        if report['reached']:
+            # 工具原点精确可达：直接用解析 IK 继续修正夹持点偏差（不再跑最近搜索）。
+            try:
+                exact = ik.solve_pose(tuple(float(v) for v in command + error),
+                                      roll=math.radians(roll_deg),
+                                      current={'joint_5': math.radians(jaw_deg)})
+            except ValueError:
+                exact = None
+            if exact is not None:
+                rotation, position = ik.fk(exact)[ik.TOOL]
+                achieved = (np.asarray(position) + PINCH_DEPTH * rotation[:, 1]
+                            + TIP_OFFSET_Z * rotation[:, 2])
+                error = pinch_target - achieved
+                deviation = float(np.linalg.norm(error))
+                joints = {name: float(math.degrees(exact[name])) for name in ORDER[:4]}
+                joints['joint_5'] = float(jaw_deg)
+                joints['joint_6'] = 0.0
+                if deviation < best['deviation_m']:
+                    best = {'joints_deg': joints, 'nearest_pinch_m': achieved.tolist(),
+                            'deviation_m': deviation, 'deviation_xyz_m': error.tolist(),
+                            'iterations': iteration + 1, 'ik_reached_tool_origin': True}
+                if deviation <= 1e-4:
+                    break
+        command = command + error
+    best['reached'] = bool(best['deviation_m'] <= 1e-4)
+    best['reason'] = None if best['reached'] else 'pinch_unreachable_within_joint_limits'
+    best['requested_pinch_m'] = pinch_target.tolist()
+    return best
+
+
 def close_series(jaw_pre=JAW_PRE, jaw_hold=-82.0, step=2.0):
     """闭合段：从接近张口分步收到保持角。
 
