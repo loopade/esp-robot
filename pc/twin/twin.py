@@ -102,12 +102,21 @@ class Twin:
             return position, yaw
 
     def _write_chassis(self):
-        """把底盘固件算出的轮速写进 freejoint 的速度自由度，再由物理引擎积分。"""
+        """把底盘固件算出的平面运动写进 freejoint 的速度自由度。
+
+        履带底盘是平面移动基座：控制器只命令 (x, y, yaw) 三个自由度；
+        垂直自由度与俯仰/侧倾由重力 + 地面接触决定，控制器不写它们。
+        旧版把 qvel[base+2]（垂直）每个子步覆写成 0，重力每步注入的 −g·dt
+        被积分成持续下沉（scene_mobility 静止 2.5 s 下沉 49.6 mm）。
+        保持 wx=wy=0 是履带车在平地上不俯仰/侧倾的平面约束，不是锁死底盘。
+        """
         forward, yaw_rate = self.chassis.body_twist()
         _, yaw = self.base_pose()
-        linear = np.array([np.cos(yaw) * forward, np.sin(yaw) * forward, 0.0])
-        self.data.qvel[self.base_da:self.base_da + 3] = linear
-        self.data.qvel[self.base_da + 3:self.base_da + 6] = [0.0, 0.0, yaw_rate]
+        self.data.qvel[self.base_da:self.base_da + 2] = [
+            np.cos(yaw) * forward, np.sin(yaw) * forward]
+        self.data.qvel[self.base_da + 3:self.base_da + 5] = [0.0, 0.0]
+        self.data.qvel[self.base_da + 5] = yaw_rate
+        # qvel[base_da + 2]（垂直）刻意不写：交给重力与地面接触求解。
 
     def advance(self, seconds):
         """推进 physics 秒。

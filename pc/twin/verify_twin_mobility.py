@@ -114,6 +114,26 @@ def main():
         return 1
 
     rig.run(0.5)                      # 先让车身落到地面，之后的所有位移都从静止基准算起
+
+    # 静止对照（根假设检验）：底盘零指令时，车身与光心的三维位姿、静止靶标像素都必须不动。
+    # 旧的 T1–T8 全是「运动」或「投影 vs 观测」的自洽指标，相机整体下沉时它们照样通过；
+    # 这一项在根假设错误（底盘悬空 / 控制器覆写垂直速度）时必然失败（AGENTS.md 第 10 条）。
+    static_start_pos, _ = rig.pose()
+    static_start_capture = rig.twin.capture('astra')
+    _, static_start_centroid, _ = target_pixel(static_start_capture, rig.target())
+    rig.run(2.5)                      # 全零指令，持续 2.5 s
+    static_end_pos, _ = rig.pose()
+    static_end_capture = rig.twin.capture('astra')
+    _, static_end_centroid, _ = target_pixel(static_end_capture, rig.target())
+    body_shift = float(np.linalg.norm(np.asarray(static_end_pos) - np.asarray(static_start_pos)))
+    cam_shift = float(np.linalg.norm(
+        static_end_capture['T_world_from_optical'][:3, 3]
+        - static_start_capture['T_world_from_optical'][:3, 3]))
+    pixel_shift = float(np.linalg.norm(static_end_centroid - static_start_centroid))
+    results.append(check('T0s', body_shift < 1e-3 and cam_shift < 1e-3 and pixel_shift < 1.0,
+                         '零指令 2.5 s：车身位移 %.6f m、光心位移 %.6f m、静止靶标像素 %.2f px'
+                         '（阈值 <1e-3 m / <1e-3 m / <1 px）' % (body_shift, cam_shift, pixel_shift)))
+
     start_pos, start_yaw = rig.pose()
     start_capture = rig.twin.capture('astra')
     start_proj, start_centroid, start_pixels = target_pixel(start_capture, rig.target())

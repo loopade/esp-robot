@@ -209,7 +209,15 @@
     "timestep": 0.002
   },
   "fixture_cameras": [],
-  "platforms": [],
+  "platforms": [
+    {
+      "name": "track_support",
+      "pos": [0.0, 0.0, -0.05],
+      "half_size": [2.0, 2.0, 0.05],
+      "rgba": [0.45, 0.45, 0.48, 1.0],
+      "source": "任务 T：履带底盘的支撑地面，顶面 z=0，与 CAD base_link 底面 z=0 对齐（scene.json robot.pos.source）。原场景把 table 移到 [5,5,-0.1] 清出行程后未留支撑，底盘悬空 0.62 m、ncon=0，重力被控制器每步覆写 vz=0 积分成持续下沉。此面只提供接触支撑，不是 hand-eye 标定；车体高度仍由接触动力学决定。"
+    }
+  ],
   "mobility": {
     "target": "landmark_red",
     "source": "GOOSE_ARCHITECTURE.md 5.2 节任务 T；靶标留在世界原位"
