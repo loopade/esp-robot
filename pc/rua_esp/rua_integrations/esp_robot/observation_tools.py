@@ -1,9 +1,15 @@
-"""只读观测工具（``look`` / 点选式 ``locate``）的框架适配。
+"""只读观测工具（``look`` / ``locate``）的框架适配。
 
 语义、字段与拒绝判据都在 ``pc/rua_esp/observation.py``，这里只把框架的环境快照
 （``episode.env.capture``）转成观测帧并返回工具结果。回放与孪生共用同一份
 ``ObservationUnit``：回放用 ``ReplayFrameSource``（见 observation.py 与
 verify_observation.py），孪生经由本适配层或 ``TwinFrameSource`` 接入。
+
+``locate`` 同时接受点选（``point``）、框选（``box``）与中文属性指物（``text``，
+确定性颜色/类别/左右词表见 grounding.py）。文本指物返回候选实例列表；唯一候选
+登记实时层并由后续 ``look`` 推进轻量跟踪，多个同类候选返回
+``ambiguous_candidates`` 与可交给 ``ask``/人工的 ``clarification`` 追问载荷。
+框架 0.2.x 无内置 ``ask`` 工具，追问载荷随工具结果返回（``extra.clarification``）。
 """
 from __future__ import annotations
 
@@ -36,19 +42,27 @@ def tool_specs():
             'Capture the current robot camera view and bind it as an evidence frame. '
             'mode="rgb" captures RGB only and does NOT acquire whole-frame depth (near-field contract); '
             'mode="rgbd" acquires aligned depth for far-field direct RGB-D measurement. '
-            'Returns frame_id, source, time, calibration diagnostic, depth availability and the image. '
+            'Returns frame_id, source, time, calibration diagnostic, depth availability, image, '
+            'and tracking (summary of a previously text-grounded target: per-frame updated pixel, '
+            'bound frame pose/calibration and loss reason; null when nothing is tracked). '
             'Pass the returned point/box selection to locate on this same frame.',
             schema({'mode': {'type': 'string', 'enum': ['rgb', 'rgbd'], 'default': 'rgb'}}, ())),
         ToolSpec(
             'locate',
-            'Locate a target on the latest look() evidence frame by point click or box. '
-            'point=[u,v] and box=[x_min,y_min,x_max,y_max] in pixels ([u,v]=[column,row], origin top-left). '
-            'Returns one observation record: target_id, selection, evidence_frames, pixel_region, '
-            'calibration id/mode, optional depth with valid_ratio, optional 3D point with frame '
-            '(base_link only when extrinsics are usable; otherwise astra_optical and a withheld reason), '
-            'source, time, error_range_m and reject_reason. '
-            'Without current-frame depth or with calibration mismatch only the 2D region is returned; '
-            'a 3D point is never zero-filled. Text selection is unavailable in this read-only phase.',
+            'Locate a target on the latest look() evidence frame by point click, box, or Chinese '
+            'attribute text. point=[u,v] and box=[x_min,y_min,x_max,y_max] in pixels '
+            '([u,v]=[column,row], origin top-left). text uses deterministic Chinese colour/category/'
+            'side words (e.g. "红色方块", "左边那个红色方块") and returns candidate instances '
+            '(candidate_id, pixel_region, sample_uv, pixel_count, source, optional 3D point, status) '
+            'in evidence_frames. A unique candidate registers a live observation and starts light '
+            'tracking across later look() frames; multiple same-class candidates reject with '
+            'reject_reason="ambiguous_candidates" and a clarification payload (question + options); '
+            'unparseable text -> "text_unparsed", no matching region -> "no_grounding_match". '
+            'Point/box/text records include target_id, selection, pixel_region, calibration '
+            'id/mode, optional depth with valid_ratio, optional 3D point with frame (base_link only '
+            'when extrinsics are usable; otherwise astra_optical and a withheld reason), source, '
+            'time, error_range_m and reject_reason. Without current-frame depth or with calibration '
+            'mismatch only the 2D region is returned; a 3D point is never zero-filled.',
             schema({'point': {'type': 'array', 'minItems': 2, 'maxItems': 2,
                               'items': {'type': 'number'}},
                     'box': {'type': 'array', 'minItems': 4, 'maxItems': 4,
@@ -165,7 +179,7 @@ class ObservationTools(ToolProvider):
         except (ValueError, RuntimeError, PermissionError) as error:
             raise RequestRejected(str(error))
         data = self._png(self.unit.last_frame.rgb)
-        return ToolOutput(extra={'frame': payload},
+        return ToolOutput(extra={'frame': payload, 'tracking': payload.get('tracking')},
                           images=[ImageAttachment(data, mime_type='image/png', name='look')])
 
     def locate(self, point=None, box=None, text=None, target_id=None):
@@ -175,6 +189,9 @@ class ObservationTools(ToolProvider):
         if self.unit.latest_frame_id is not None:
             data = self._png(self.unit.last_frame.rgb, record)
             images.append(ImageAttachment(data, mime_type='image/png', name='locate_overlay'))
-        return ToolOutput(extra={'observation': record, 'active_observations':
+        return ToolOutput(extra={'observation': record,
+                                 'clarification': record.get('clarification'),
+                                 'tracking': self.unit.tracking_summary(),
+                                 'active_observations':
                                  self.unit.active_observations()},
                           images=images)

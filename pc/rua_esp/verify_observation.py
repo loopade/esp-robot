@@ -7,7 +7,7 @@
   * 回放：录一段孪生观测会话，只读回放后同一目标测量结果与 live 一致；
   * 近场对照：关闭整帧深度（源头 depth=0）后同一目标只回二维与原因；
   * 拒绝反例：标定版本/内参不匹配、深度洞、深度簇歧义、过期帧、外参缺失/未验证、
-    非法点选/框选/文本指名，以及实时层过期与显式失效；
+    非法点选/框选/无法解析的文本指物，以及实时层过期与显式失效；
   * 判定性：深度关断仍给三维、标定错仍发布车身点、回放丢深度/位姿、真值容差过宽等
     根假设若错，相应检查必然 FAIL（见 falsification 与各拒绝用例）。
 
@@ -486,7 +486,7 @@ def run(port=None, out_dir=None):
             'box_outside_frame': dict(box=[700, 700, 800, 800]),
             'multiple_selections': dict(point=PIXEL, box=[300, 240, 330, 265]),
             'missing_selection': dict(),
-            'text_selection_unavailable': dict(text='红色方块'),
+            'text_unparsed': dict(text='那个东西'),
         }
         bad = []
         for expected, kwargs in cases.items():
@@ -494,6 +494,13 @@ def run(port=None, out_dir=None):
             if not (r['status'] == 'rejected' and r['reject_reason'] == expected):
                 bad.append((expected, r['status'], r['reject_reason']))
         report.check('reject_invalid_selections', not bad, {'bad': bad})
+        r_cat = unit_inv.locate(text='红色杯子')
+        report.check('reject_text_unparsed_unsupported_category',
+                     r_cat['status'] == 'rejected'
+                     and r_cat['reject_reason'] == 'text_unparsed'
+                     and r_cat['candidates'] == []
+                     and r_cat['clarification'] is None,
+                     {'status': r_cat['status'], 'reason': r_cat['reject_reason']})
 
         # ---- 5. 实时层过期与显式失效 ----
         clock_live = obs.ReplayClock()

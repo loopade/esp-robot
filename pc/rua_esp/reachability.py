@@ -8,10 +8,13 @@
   * 按已验证的抓取工位给出底盘停靠位移，并拒绝无站位或证据不足的输入。
 
 几何依据：
-  * 夹持点 ↔ 工具原点、接近偏移 ``[-0.045,-0.011,0.170]`` 与抬升位移
-    ``[-0.015,-0.004,0.205]`` 来自 ``trajectory.py``（2026-12-13 标定）。
-  * 停靠标称夹持点 XY ``(0.240, 0.060)`` 取自 ``trajectory.build()`` 的抓取点；
-    实际 Z 保持观测值，是否可达由 IK 与路径逐点验证，不假定高度。
+  * 夹持点 ↔ 工具原点、已验证标称夹持点 XY ``(0.240, 0.060)``、预抓点
+    ``[0.195, 0.049, 0.300]``（**固定高度**，不随抓取高度下移）与抬升位移
+    ``[-0.015,-0.004,0.205]`` 均取自 ``trajectory.py`` 的标定常量（2026-12-13），
+    与 ``trajectory.build`` 共用一份几何来源。观测点的 Z 作为抓取高度由 IK 验证；
+    预抓点高度固定，低抓取点的接近路径才与已验证轨迹一致。
+  * 停靠标称夹持点 XY 取自 ``trajectory.build()`` 的抓取点；实际 Z 保持观测值，
+    是否可达由 IK 与路径逐点验证，不假定高度。
   * 路径干涉需由调用方提供碰撞模型（孪生接触/实机观测模型）；未提供时
     只报 ``path_unverified``，不冒充 ``reachable``。
 """
@@ -26,11 +29,13 @@ import trajectory as tj
 
 SCHEMA = 'esp_reachability_v1'
 
-# 已验证抓取轨迹（2026-12-13）：pre - grasp 与 LIFT_DELTA。
-APPROACH_OFFSET_M = np.array([-0.045, -0.011, 0.170], dtype=np.float64)
+# 已验证抓取几何（2026-12-13）：标称夹持点 XY、预抓点与 LIFT_DELTA。
+# 预抓点取 trajectory.PRE_GRASP_M（固定高度）；XY 偏移由标称夹持点推得。
+NOMINAL_STANCE_XY_M = (float(tj.NOMINAL_GRASP_XY_M[0]), float(tj.NOMINAL_GRASP_XY_M[1]))
+APPROACH_OFFSET_XY_M = (np.asarray(tj.PRE_GRASP_M[:2], dtype=np.float64)
+                        - np.asarray(tj.NOMINAL_GRASP_XY_M, dtype=np.float64))
+PRE_GRASP_Z_M = float(tj.PRE_GRASP_M[2])
 LIFT_DELTA_M = np.asarray(tj.LIFT_DELTA, dtype=np.float64)
-# trajectory.build() 标称夹持点 [0.240, 0.060, 0.130] 的 XY；Z 由观测与 IK 决定。
-NOMINAL_STANCE_XY_M = (0.240, 0.060)
 LATERAL_PARKING_TOLERANCE_M = 0.015
 APPROACH_SAMPLES = 9
 LIFT_STEPS = 4
@@ -119,8 +124,9 @@ def _check_interference(waypoints, current_joints_deg, collision_check):
 
 
 def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
-               approach_offset_m=APPROACH_OFFSET_M, lift_delta_m=LIFT_DELTA_M,
-               jaw_pre=tj.JAW_PRE, jaw_hold=tj.JAW_HOLD, roll_deg=tj.ROLL_DEG):
+               pre_grasp_z_m=PRE_GRASP_Z_M, approach_offset_xy_m=APPROACH_OFFSET_XY_M,
+               lift_delta_m=LIFT_DELTA_M, jaw_pre=tj.JAW_PRE, jaw_hold=tj.JAW_HOLD,
+               roll_deg=tj.ROLL_DEG):
     """从车身系观测点生成候选抓点与路径，分别检查末端可达性、路径可达性与干涉。
 
     返回字典始终带 ``status`` 与 ``reason``：
@@ -130,6 +136,10 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
       * ``path_interference``：终点与路径 IK 有解，但沿途碰撞检查拒绝；
       * ``path_unverified``：IK 有解但未提供碰撞模型（证据不足，不冒充可达）；
       * ``reachable``：终点、路径与干涉检查全部通过。
+
+    接近路径的预抓点高度固定为已验证的 ``pre_grasp_z_m``（0.300 m），只有
+    XY 取观测点 + 偏移；这样观测点 Z 作为抓取高度时，路径与
+    ``trajectory.build`` 的已验证几何一致（低 Z 不再把预抓点一起压低）。
     """
     try:
         target = np.asarray(point_base, dtype=np.float64)
@@ -139,9 +149,11 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
         return {'schema': SCHEMA, 'status': 'insufficient_evidence',
                 'reason': 'missing_or_invalid_point_base',
                 'target_point_base_m': None, 'candidate_grasp_points': []}
-    offset = np.asarray(approach_offset_m, dtype=np.float64)
+    offset_xy = np.asarray(approach_offset_xy_m, dtype=np.float64)
+    pre_z = float(pre_grasp_z_m)
     lift = np.asarray(lift_delta_m, dtype=np.float64)
-    pre = target + offset
+    pre = np.array([target[0] + offset_xy[0], target[1] + offset_xy[1], pre_z],
+                   dtype=np.float64)
     approach_points = [pre + (target - pre) * (index / float(APPROACH_SAMPLES - 1))
                        for index in range(APPROACH_SAMPLES)]
     lift_points = [target + lift * (index / float(LIFT_STEPS))
@@ -151,7 +163,8 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
         'target_point_base_m': _round_list(target),
         'candidate_grasp_points': [{'mode': 'observed_point_direct',
                                     'point_m': _round_list(target)}],
-        'approach_offset_m': _round_list(offset),
+        'approach_offset_xy_m': _round_list(offset_xy),
+        'pre_grasp_m': _round_list(pre),
         'lift_delta_m': _round_list(lift),
         'waypoints': [],
         'approach_path': [],

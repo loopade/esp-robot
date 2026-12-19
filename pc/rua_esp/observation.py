@@ -1,4 +1,4 @@
-"""只读观测共享工具：``look(mode)`` 与点选式 ``locate(point | box)``。
+"""只读观测共享工具：``look(mode)`` 与 ``locate(point | box | text)``。
 
 同一份实现用于回放（ReplayFrameSource）和孪生（TwinFrameSource），字段口径见
 GOOSE_ARCHITECTURE.md 第 5、6、8.1 节：
@@ -7,6 +7,15 @@ GOOSE_ARCHITECTURE.md 第 5、6、8.1 节：
   ``mode="rgbd"`` 取 RGB-D 供远场 F1 直接测量；
 * ``locate(point | box)`` 返回目标观测记录：目标 ID、选择方式、证据帧、像素区域、
   标定版本、可选深度及有效比例、可选三维点及参考系、来源、时间、误差范围与拒绝原因；
+* ``locate(text)``（任务 G）用确定性中文属性（见 grounding.py）在当帧彩色图里找
+  同色候选区域，逐候选给出像素区域、来源与可选三维点（同当帧深度口径）；唯一
+  候选才作为目标登记实时层，多个候选回 ``ambiguous_candidates`` 与追问载荷
+  ``clarification``，没有候选回 ``no_grounding_match``，属性无法解析回
+  ``text_unparsed``；
+* 中文指物登记的目标由轻量跟踪在后续 ``look`` 帧更新像素：每帧绑定证据帧号、
+  相机安装位姿与标定版本，并记录该帧三维点重投影回采样像素的残差；遮挡、同类
+  歧义或跟踪丢失时撤下实时点（写入 ``invalidations``）并只保留二维与原因，需重新
+  ``locate(text)`` 指认；
 * 只有**当帧深度**可产生三维点；没有当帧深度或定位失败时只回二维与原因，禁止填零点；
 * 外参缺失/未验证时不发布车身点，只保留光学系点；
 * 校准版本或内参不匹配时停止发布三维坐标；
@@ -17,8 +26,10 @@ GOOSE_ARCHITECTURE.md 第 5、6、8.1 节：
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -26,6 +37,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+import grounding
 from camera import TwinCamera
 
 SCHEMA = 'esp_observation_v1'
@@ -333,6 +345,7 @@ class ObservationUnit:
         self._obs_seq = 0
         self.live = {}
         self.invalidations = []
+        self.tracker = None
         self._prev_calibration_key = None
 
     # ---- 公共入口 ----
@@ -358,9 +371,13 @@ class ObservationUnit:
             for old in list(self.frames)[:-16]:
                 self.frames.pop(old, None)
         # 实时层只服务当前证据帧：旧帧的三维点退到历史（失效记录），不再作为当前有效点。
+        # 已指认目标先在新帧上做轻量跟踪（更新像素并改绑当前帧），再让其余旧帧项退场。
+        self._advance_tracking(frame)
         self._supersede_live(frame.frame_id)
         self.active_observations()
-        return self._look_payload(frame, mode)
+        payload = self._look_payload(frame, mode)
+        payload['tracking'] = self.tracking_summary()
+        return payload
 
     def _capture_latency(self, frame, received_at):
         """采集→到达的延迟（秒）。采集时间必须来自帧本身，不能用计数器或到达时间代填。
@@ -429,12 +446,11 @@ class ObservationUnit:
         if provided > 1:
             record['reject_reason'] = 'multiple_selections'
             return self._finish_reject(record)
+        # 文本指物：确定性属性解析 + 同色区域候选（任务 G），见 grounding.py。
         if text is not None:
             record['selection'] = {'mode': 'text', 'text': str(text)}
-            if record['target_id'] is None:
-                record['target_id'] = 'target-%s-text' % frame.frame_id
-            record['reject_reason'] = 'text_selection_unavailable'
-            return self._finish_reject(record)
+            return self._locate_text(frame, record, str(text), now, latency,
+                                     post_receipt, age, expires_at, target_id)
         try:
             selection, roi = self._resolve_selection(frame, point, box)
         except _Reject as error:
@@ -541,6 +557,439 @@ class ObservationUnit:
         record['status'] = 'located_3d'
         record['reject_reason'] = None
         return self._register_live(record, expires_at)
+
+    # ---- 中文指物与轻量跟踪（任务 G + P） ----
+    def _locate_text(self, frame, record, text, now, latency, post_receipt, age,
+                     expires_at, target_id):
+        """文本指物：候选区域 → 唯一目标或追问；唯一目标按当帧深度出可选三维点。"""
+        parsed = grounding.parse_text(text)
+        record['selection'] = {'mode': 'text', 'text': text, 'parsed': parsed}
+        record['candidates'] = []
+        record['clarification'] = None
+        if parsed is None:
+            record['reject_reason'] = 'text_unparsed'
+            return self._finish_reject(record)
+        regions = grounding.find_regions(frame.rgb, parsed['colour'])
+        shells = [self._text_candidate_shell(frame, region, index, text, parsed)
+                  for index, region in enumerate(regions, 1)]
+        record['candidates'] = shells
+        if not shells:
+            record['reject_reason'] = 'no_grounding_match'
+            return self._finish_reject(record)
+
+        # 时效：与点选同口径，自采集时刻起算。
+        stale_reason = None
+        if frame.captured_at is None:
+            stale_reason = 'capture_time_missing'
+        elif latency is None:
+            stale_reason = 'capture_clock_incompatible'
+        elif latency < -CLOCK_FUTURE_TOLERANCE_S:
+            stale_reason = 'capture_time_in_future'
+        elif age > self.expire_budget_s:
+            stale_reason = 'stale_frame'
+            self.invalidations.append({
+                'observation_id': record['observation_id'],
+                'target_id': target_id, 'frame_id': frame.frame_id,
+                'reason': 'stale_frame', 'invalidated_at': _round(now, 6),
+                'capture_latency_s': _round(latency, 4),
+                'post_receipt_s': _round(post_receipt, 4),
+                'age_s': _round(age, 4)})
+        cal = self._check_calibration(frame)
+        record['calibration'].update(match=cal['ok'], reason=cal['reason'])
+        chosen_index = grounding.select_candidate(regions, parsed.get('position'))
+        if stale_reason is not None:
+            for shell in shells:
+                shell['status'] = 'rejected'
+                shell['reject_reason'] = stale_reason
+            if chosen_index is not None:
+                record['pixel_region'] = shells[chosen_index]['pixel_region']
+                if record['target_id'] is None:
+                    record['target_id'] = 'target-%s-text-%s' % (
+                        frame.frame_id, shells[chosen_index]['candidate_id'])
+            record['reject_reason'] = stale_reason
+            return self._finish_reject(record)
+
+        candidates = []
+        for shell, region in zip(shells, regions):
+            geometry = self._geometry_for_region(
+                frame, region['sample_uv'], cal['ok'])
+            shell.update(geometry)
+            candidates.append(shell)
+        record['candidates'] = candidates
+        if chosen_index is None:
+            # 多个同类候选：不擅自挑一个，回追问载荷；不登记实时点。
+            record['reject_reason'] = 'ambiguous_candidates'
+            record['clarification'] = grounding.clarification(text, candidates)
+            return self._finish_reject(record)
+
+        chosen = candidates[chosen_index]
+        chosen_region = regions[chosen_index]
+        record['selection'] = {'mode': 'text', 'text': text, 'parsed': parsed,
+                               'candidate_id': chosen['candidate_id']}
+        record['pixel_region'] = chosen['pixel_region']
+        if record['target_id'] is None:
+            record['target_id'] = 'target-%s-text-%s' % (
+                frame.frame_id, chosen['candidate_id'])
+        for key in ('depth', 'point_optical', 'point_base', 'point_3d', 'extrinsics',
+                    'base_frame_withheld_reason', 'error_range_m', 'error_range_basis',
+                    'status', 'reject_reason'):
+            record[key] = chosen[key]
+        record['source']['depth_source'] = (
+            'current_frame_depth' if chosen['depth'] is not None else None)
+        if record['status'] in ('located_3d', '2d_only'):
+            self._register_live(record, expires_at)
+            self._seed_tracking(frame, record, parsed, chosen_region)
+        return record
+
+    def _text_candidate_shell(self, frame, region, index, text, parsed):
+        return {
+            'candidate_id': 'cand-%d' % index,
+            'pixel_region': {'xyxy': list(region['bbox']),
+                             'coordinate_order': 'xyxy_u_col_v_row_inclusive'},
+            'sample_uv': [round(float(region['sample_uv'][0]), 3),
+                          round(float(region['sample_uv'][1]), 3)],
+            'pixel_count': int(region['pixel_count']),
+            'source': {
+                'method': 'colour_region_connected_component',
+                'grounding': 'deterministic_chinese_attributes',
+                'text': text, 'colour': parsed['colour'],
+                'colour_rule': grounding.COLOUR_RULES[parsed['colour']],
+                'category': parsed.get('category'),
+                'pixel_source': 'current_frame_rgb',
+                'min_region_pixels': grounding.MIN_REGION_PIXELS,
+            },
+            'evidence_frames': [frame.frame_id],
+            'status': None, 'reject_reason': None,
+            'depth': None, 'point_optical': None, 'point_base': None, 'point_3d': None,
+            'base_frame_withheld_reason': None,
+            'extrinsics': {'id': frame.extrinsics_id,
+                           'status': frame.extrinsics_status, 'usable': False},
+            'error_range_m': None, 'error_range_basis': None,
+        }
+
+    def _geometry_for_region(self, frame, sample_uv, cal_ok):
+        """候选采样像素的局部深度测量与反投（与点选同一 PATCH 口径）。
+
+        候选区域给出二维包围盒；三维点取采样像素周围 9×9 邻域的当帧深度簇
+        （与点选 locate(point) 一致），只代表该采样像素处的可见表面，不把整块
+        区域的深度离散度当测量误差。
+        """
+        out = {
+            'depth': None, 'point_optical': None, 'point_base': None, 'point_3d': None,
+            'extrinsics': {'id': frame.extrinsics_id,
+                           'status': frame.extrinsics_status, 'usable': False},
+            'base_frame_withheld_reason': None,
+            'error_range_m': None, 'error_range_basis': None,
+            'status': None, 'reject_reason': None,
+        }
+        if not cal_ok:
+            out.update(status='2d_only', reject_reason='calibration_mismatch')
+            return out
+        if frame.depth_m is None:
+            out.update(status='2d_only',
+                       reject_reason=frame.depth_disabled_reason or 'no_current_depth')
+            return out
+        height, width = frame.rgb.shape[:2]
+        u = int(round(float(sample_uv[0])))
+        v = int(round(float(sample_uv[1])))
+        roi = (max(0, u - PATCH_RADIUS), max(0, v - PATCH_RADIUS),
+               min(width - 1, u + PATCH_RADIUS), min(height - 1, v + PATCH_RADIUS))
+        stats, reason, pixel = self._analyze_depth(frame, roi, [u, v])
+        out['depth'] = stats
+        if reason is not None:
+            out.update(status='2d_only', reject_reason=reason)
+            return out
+        profile = self.calibration['profiles'][frame.calibration_mode]
+        point_optical, p_optical = self._backproject(
+            frame, profile, pixel, stats['depth_median_m'])
+        out['point_optical'] = point_optical
+        extrinsics_public, T_base_optical = self._validate_extrinsics(frame)
+        out['extrinsics'] = extrinsics_public
+        if T_base_optical is not None and extrinsics_public['usable']:
+            p_base = T_base_optical[:3, :3] @ p_optical + T_base_optical[:3, 3]
+            point_base = {
+                'xyz': _round_list(p_base), 'frame': 'base_link',
+                'source': 'current_frame_rgbd_direct',
+                'method': 'axial_z_backprojection_and_base_transform',
+                'pixel_uv': point_optical['pixel_uv'],
+                'extrinsics_id': extrinsics_public['id'],
+                'extrinsics_status': extrinsics_public['status'],
+            }
+            out['point_base'] = point_base
+            out['point_3d'] = {k: v for k, v in point_base.items()
+                               if k != 'extrinsics_id'}
+        else:
+            out['point_base'] = None
+            out['point_3d'] = {
+                'xyz': point_optical['xyz'], 'frame': 'astra_optical',
+                'source': 'current_frame_rgbd_direct',
+                'method': 'axial_z_backprojection',
+                'pixel_uv': point_optical['pixel_uv'],
+            }
+            if frame.T_base_from_optical is None:
+                withheld = 'extrinsics_missing'
+            elif extrinsics_public['status'] in ('invalid_matrix', 'invalid_rotation'):
+                withheld = 'extrinsics_invalid'
+            elif (frame.extrinsics_status == 'simulation_assumed'
+                  and frame.origin_kind != 'twin'):
+                withheld = 'extrinsics_simulation_assumed_not_allowed_for_source'
+            else:
+                withheld = 'extrinsics_unverified'
+            out['base_frame_withheld_reason'] = withheld
+        out['error_range_m'] = stats['depth_spread_m']
+        out['error_range_basis'] = 'roi_depth_p95_minus_p05_not_validated_accuracy'
+        out['status'] = 'located_3d'
+        out['reject_reason'] = None
+        return out
+
+    def _tracking_entry(self, frame, observation_id, status, reject_reason,
+                        pixel_region, sample_uv, pixel_count, point_3d,
+                        point_base_xyz):
+        pose = None
+        if frame.T_base_from_optical is not None:
+            pose = [[round(float(v), 6) for v in row]
+                    for row in np.asarray(frame.T_base_from_optical)]
+        reprojection = {'pixel_uv': None, 'residual_px': None,
+                        'method': 'base_link_xyz_via_frame_extrinsics_and_K'}
+        if point_base_xyz is not None and frame.T_base_from_optical is not None:
+            cal = self._check_calibration(frame)
+            profile = self.calibration['profiles'].get(frame.calibration_mode)
+            if cal['ok'] and profile is not None:
+                uv = grounding.reproject_point(
+                    point_base_xyz, frame.T_base_from_optical,
+                    profile['K'], profile['distortion'])
+                if uv is not None:
+                    reprojection['pixel_uv'] = [round(uv[0], 4), round(uv[1], 4)]
+                    reprojection['residual_px'] = round(float(math.hypot(
+                        uv[0] - sample_uv[0], uv[1] - sample_uv[1])), 6)
+        return {
+            'observation_id': observation_id,
+            'frame_id': frame.frame_id,
+            'captured_at': _round(frame.captured_at, 6),
+            'status': status, 'reject_reason': reject_reason,
+            'pixel_region': copy.deepcopy(pixel_region),
+            'sample_uv': [round(float(sample_uv[0]), 3), round(float(sample_uv[1]), 3)],
+            'pixel_count': int(pixel_count) if pixel_count is not None else None,
+            'point_3d': copy.deepcopy(point_3d),
+            'point_base_xyz': point_base_xyz,
+            'reprojection': reprojection,
+            'pose': {'frame': 'base_link', 'extrinsics_id': frame.extrinsics_id,
+                     'extrinsics_status': frame.extrinsics_status,
+                     'T_base_from_optical': pose},
+            'calibration_id': frame.calibration_id,
+            'calibration_mode': frame.calibration_mode,
+            'camera': frame.camera,
+            'depth_available': frame.depth_m is not None,
+        }
+
+    def _append_tracker_history(self, tracker, entry):
+        tracker['history'].append(entry)
+        if len(tracker['history']) > 64:
+            del tracker['history'][:-64]
+
+    def _seed_tracking(self, frame, record, parsed, region):
+        previous = self.tracker
+        if previous is not None and previous.get('last_obs_id'):
+            if previous['last_obs_id'] != record['observation_id']:
+                self.invalidate(previous['last_obs_id'], 'target_reidentified')
+        point_base = record.get('point_base') or {}
+        sampled = ((record.get('point_3d') or {}).get('pixel_uv')
+                   or region['sample_uv'])
+        entry = self._tracking_entry(
+            frame, record['observation_id'], record['status'], record['reject_reason'],
+            record['pixel_region'], sampled, region['pixel_count'],
+            record['point_3d'], point_base.get('xyz'))
+        depth = record.get('depth') or {}
+        self.tracker = {
+            'text': record['selection']['text'], 'parsed': parsed,
+            'target_id': record['target_id'], 'status': 'tracked',
+            'reject_reason': record['reject_reason'],
+            'last_obs_id': record['observation_id'],
+            'last_frame_id': frame.frame_id,
+            'last_pixel_region': copy.deepcopy(record['pixel_region']),
+            'last_sample_uv': [float(region['sample_uv'][0]),
+                               float(region['sample_uv'][1])],
+            'last_point_3d': copy.deepcopy(record['point_3d']),
+            'last_depth_m': depth.get('depth_median_m'),
+            'last_record': copy.deepcopy(record),
+            'lost_reason': None, 'frames_tracked': 1, 'frames_lost': 0,
+            'history': [entry],
+        }
+
+    def _advance_tracking(self, frame):
+        """在新证据帧上推进已指认目标的轻量跟踪；无障碍时撤下实时点并保留二维与原因。"""
+        tracker = self.tracker
+        if tracker is None:
+            return None
+        if tracker['status'] != 'tracked':
+            return self.tracking_summary()
+        parsed = tracker['parsed']
+        regions = grounding.find_regions(frame.rgb, parsed['colour'])
+        assoc = grounding.associate(regions, tracker['last_sample_uv'])
+        now = float(self.clock())
+        latency = frame.capture_latency_s
+        expires_at = frame.received_at + max(
+            0.0, self.expire_budget_s - max(0.0, latency or 0.0))
+        if assoc['status'] != 'unique':
+            reason = self._tracking_lost_reason(frame, assoc, tracker)
+            if tracker.get('last_obs_id'):
+                self.invalidate(tracker['last_obs_id'], reason)
+            entry = self._tracking_entry(
+                frame, None, 'lost', reason, tracker['last_pixel_region'],
+                tracker['last_sample_uv'], None, None, None)
+            self._append_tracker_history(tracker, entry)
+            tracker.update({
+                'status': 'lost', 'lost_reason': reason, 'reject_reason': reason,
+                'last_obs_id': None, 'last_frame_id': frame.frame_id,
+                'last_point_3d': None,
+                'last_record': {
+                    'schema': SCHEMA, 'tool': 'grounding_tracking',
+                    'observation_id': None, 'target_id': tracker['target_id'],
+                    'selection': {'mode': 'text', 'text': tracker['text'],
+                                  'parsed': parsed, 'tracked': True},
+                    'evidence_frames': [frame.frame_id],
+                    'pixel_region': copy.deepcopy(tracker['last_pixel_region']),
+                    'calibration_id': frame.calibration_id,
+                    'depth': None, 'point_3d': None, 'point_optical': None,
+                    'point_base': None, 'base_frame_withheld_reason': None,
+                    'extrinsics': {'id': frame.extrinsics_id,
+                                   'status': frame.extrinsics_status, 'usable': False},
+                    'source': {'kind': frame.source_kind,
+                               'session_id': frame.session_id,
+                               'camera': frame.camera, 'depth_source': None},
+                    'time': {'captured_at': _round(frame.captured_at, 6),
+                             'received_at': _round(frame.received_at, 6),
+                             'observed_at': _round(now, 6),
+                             'capture_latency_s': (_round(latency, 4)
+                                                   if latency is not None else None),
+                             'clock': self._clock_name()},
+                    'error_range_m': None, 'error_range_basis': None,
+                    'valid_until': None,
+                    'status': '2d_only', 'reject_reason': reason,
+                    'ambiguous': False, 'clarification': None, 'candidates': [],
+                }})
+            tracker['frames_lost'] = tracker.get('frames_lost', 0) + 1
+            return self.tracking_summary()
+
+        region = regions[assoc['index']]
+        cal_ok = self._check_calibration(frame)['ok']
+        geometry = self._geometry_for_region(frame, region['sample_uv'], cal_ok)
+        self._obs_seq += 1
+        obs_id = 'obs-%06d' % self._obs_seq
+        cal = self._check_calibration(frame)
+        age = (None if latency is None or not np.isfinite(latency)
+               else max(0.0, float(latency)) + max(0.0, now - frame.received_at))
+        record = {
+            'schema': SCHEMA, 'tool': 'grounding_tracking', 'observation_id': obs_id,
+            'target_id': tracker['target_id'],
+            'selection': {'mode': 'text', 'text': tracker['text'],
+                          'parsed': tracker['parsed'], 'tracked': True},
+            'evidence_frames': [frame.frame_id],
+            'pixel_region': {'xyxy': list(region['bbox']),
+                             'coordinate_order': 'xyxy_u_col_v_row_inclusive'},
+            'camera': frame.camera,
+            'calibration_id': frame.calibration_id,
+            'calibration': {'id': frame.calibration_id,
+                            'mode': frame.calibration_mode,
+                            'expected_id': self.calibration['calibration_id'],
+                            'match': cal['ok'], 'reason': cal['reason']},
+            'depth': geometry['depth'],
+            'point_3d': geometry['point_3d'],
+            'point_optical': geometry['point_optical'],
+            'point_base': geometry['point_base'],
+            'base_frame_withheld_reason': geometry['base_frame_withheld_reason'],
+            'extrinsics': geometry['extrinsics'],
+            'source': {'kind': frame.source_kind, 'session_id': frame.session_id,
+                       'camera': frame.camera,
+                       'depth_source': ('current_frame_depth'
+                                        if geometry['depth'] is not None else None)},
+            'time': {'captured_at': _round(frame.captured_at, 6),
+                     'received_at': _round(frame.received_at, 6),
+                     'observed_at': _round(now, 6),
+                     'capture_latency_s': (_round(latency, 4)
+                                           if latency is not None else None),
+                     'post_receipt_s': _round(max(0.0, now - frame.received_at), 4),
+                     'age_s': _round(age, 4) if age is not None else None,
+                     'capture_clock': frame.capture_clock,
+                     'clock': self._clock_name()},
+            'error_range_m': geometry['error_range_m'],
+            'error_range_basis': geometry['error_range_basis'],
+            'valid_until': _round(expires_at, 6),
+            'status': geometry['status'], 'reject_reason': geometry['reject_reason'],
+            'ambiguous': False, 'clarification': None, 'candidates': [],
+        }
+        self._register_live(record, expires_at)
+        if tracker.get('last_obs_id'):
+            self.invalidate(tracker['last_obs_id'], 'tracked_frame_updated')
+        point_base = record.get('point_base') or {}
+        sampled = ((record.get('point_3d') or {}).get('pixel_uv')
+                   or region['sample_uv'])
+        entry = self._tracking_entry(
+            frame, obs_id, record['status'], record['reject_reason'],
+            record['pixel_region'], sampled, region['pixel_count'],
+            record['point_3d'], point_base.get('xyz'))
+        self._append_tracker_history(tracker, entry)
+        depth = record.get('depth') or {}
+        tracker.update({
+            'last_obs_id': obs_id, 'last_frame_id': frame.frame_id,
+            'last_pixel_region': copy.deepcopy(record['pixel_region']),
+            'last_sample_uv': [float(region['sample_uv'][0]),
+                               float(region['sample_uv'][1])],
+            'last_point_3d': copy.deepcopy(record['point_3d']),
+            'last_depth_m': depth.get('depth_median_m', tracker.get('last_depth_m')),
+            'last_record': copy.deepcopy(record),
+            'reject_reason': record['reject_reason'],
+        })
+        tracker['frames_tracked'] = tracker.get('frames_tracked', 0) + 1
+        return self.tracking_summary()
+
+    def _tracking_lost_reason(self, frame, assoc, tracker):
+        if assoc['status'] == 'ambiguous':
+            return 'tracking_ambiguous_same_class'
+        uv = tracker['last_sample_uv']
+        u, v = int(round(uv[0])), int(round(uv[1]))
+        height, width = frame.rgb.shape[:2]
+        if not (0 <= u < width and 0 <= v < height):
+            return 'tracking_lost_out_of_view'
+        previous_depth = tracker.get('last_depth_m')
+        new_depth = None
+        if frame.depth_m is not None:
+            z = float(frame.depth_m[v, u])
+            if np.isfinite(z) and z > 0:
+                new_depth = z
+        if (previous_depth is not None and new_depth is not None
+                and new_depth < float(previous_depth) - 0.02):
+            return 'tracking_lost_occluded'
+        if assoc.get('reason') == 'candidate_outside_gate':
+            return 'tracking_lost'
+        return 'tracking_lost'
+
+    def tracking_summary(self):
+        """当前跟踪状态摘要（look 返回值与调用方共用）；无跟踪时返回 None。"""
+        tracker = self.tracker
+        if tracker is None:
+            return None
+        return {
+            'schema': SCHEMA, 'active': tracker['status'] == 'tracked',
+            'status': tracker['status'], 'text': tracker['text'],
+            'parsed': tracker['parsed'], 'target_id': tracker['target_id'],
+            'lost_reason': tracker['lost_reason'],
+            'reject_reason': tracker['reject_reason'],
+            'last_observation_id': tracker['last_obs_id'],
+            'last_frame_id': tracker['last_frame_id'],
+            'last_pixel_region': copy.deepcopy(tracker['last_pixel_region']),
+            'last_sample_uv': [round(float(v), 3) for v in tracker['last_sample_uv']],
+            'last_point_3d': copy.deepcopy(tracker['last_point_3d']),
+            'frames_tracked': tracker['frames_tracked'],
+            'frames_lost': tracker['frames_lost'],
+        }
+
+    def tracked_observation(self):
+        """已指认目标的当前观测视图：跟踪丢失后为仅二维 + 原因的记录。"""
+        if self.tracker is None:
+            return None
+        record = self.tracker.get('last_record')
+        return None if record is None else copy.deepcopy(record)
 
     # ---- 实时层与失效 ----
     def active_observations(self):

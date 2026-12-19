@@ -32,6 +32,14 @@ JAW_CLOSE_MAX = -90.0              # 闭合极限（机械限位内留 2°）
 JAW_EXTRA = 8.0                    # 建立接触后再压的角度（补偿纯摩擦的夹持力）
 JAW_HOLD = -82.0                   # 闭合保持角：首次接触约 −74°，再压 8° 停在 −82°
 
+# 已验证标称抓取几何（2026-12-13 标定）：
+#   * 夹持点 XY = 物体中心 XY `[0.240, 0.060]`，Z 由抓取高度给出；
+#   * 预抓点高度固定 `0.300`（不随抓取高度下移）。低抓取点若按固定 Z 偏移
+#     把预抓点一起压低，接近路径中间点会跌出可达壳——`trajectory.build` 与
+#     `reachability.plan_grasp` 共用这一组几何，避免两处各算一套。
+NOMINAL_GRASP_XY_M = (0.240, 0.060)
+PRE_GRASP_M = np.array([0.195, 0.049, 0.300])
+
 # 抬升位移（相对抓取点）：边收臂边抬，竖直硬抬会超出可达壳。
 # 出处 2026-12-13 标定：grasp [0.240,0.060,0.130] → [0.225,0.056,0.335]。
 LIFT_DELTA = np.array([-0.015, -0.004, 0.205])
@@ -77,10 +85,9 @@ def build(grasp_z_mm=130.0, shift_x_mm=0.0, lift_steps=4, jaw_pre=JAW_PRE, check
     """
     gz = grasp_z_mm / 1000.0
     sx = shift_x_mm / 1000.0
-    grasp = np.array([0.240 + sx, 0.060, gz])
-    # 预位只能退 58 mm 且抬高（按抓取点算到 z=0.300）：更远/更低的点 IK 无解，
-    # z 越低、越远，可达壳越窄。
-    pre = np.array([0.195 + sx, 0.049, 0.300])
+    grasp = np.array([NOMINAL_GRASP_XY_M[0] + sx, NOMINAL_GRASP_XY_M[1], gz])
+    # 预位固定在已验证高度（不随抓取高度下移）；x/y 随工位平移。
+    pre = np.array([PRE_GRASP_M[0] + sx, PRE_GRASP_M[1], PRE_GRASP_M[2]])
     approach = [grasp + (pre - grasp) * (1 - i / 8.0) for i in range(9)]
     lift_end = grasp + LIFT_DELTA
     steps = max(1, int(lift_steps))

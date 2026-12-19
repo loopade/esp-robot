@@ -12,7 +12,9 @@
     look(rgb) 无法在源头关深度 → 采集前明确拒绝，不发起相机请求、不产生新快照；
   * --no-depth 服务（depth_enabled=False，相机 has_depth=False）：look(rgbd) 在采集前
     拒绝；look(rgb) 成功且相机请求 include_depth=False、快照 depth_m=None（请求端与
-    快照端一致）；locate 只回二维 near_field_rgb_only，active_observations 不含三维点。
+    快照端一致）；locate 只回二维 near_field_rgb_only，active_observations 不含三维点；
+  * 中文属性指物（text）经同一框架链路：默认服务下返回候选与车身点、登记实时层并
+    给出跟踪摘要；--no-depth 服务下只回二维候选与原因（任务 G + P）。
 """
 from __future__ import annotations
 
@@ -224,6 +226,29 @@ def run(out_dir=None):
                      and rec['time']['age_s'] is not None and rec['time']['age_s'] < 1.0,
                      {'point': rec['point_3d'], 'time': rec['time']})
 
+        loc_text = tools['locate'](text='红色方块')
+        rec_text = loc_text.extra['observation']
+        cand_text = (rec_text.get('candidates') or [{}])[0]
+        drift = float(np.linalg.norm(
+            np.asarray(rec_text['point_3d']['xyz'])
+            - np.asarray(rec['point_3d']['xyz']))) if rec_text.get('point_3d') else None
+        report.check('default_locate_text_grounding_via_framework',
+                     rec_text['status'] == 'located_3d'
+                     and len(rec_text.get('candidates') or []) == 1
+                     and rec_text['selection']['parsed']['colour'] == 'red'
+                     and cand_text['source']['method'] == 'colour_region_connected_component'
+                     and cand_text['source']['grounding'] == 'deterministic_chinese_attributes'
+                     and rec_text['evidence_frames'] == [frame['frame_id']]
+                     and rec_text.get('clarification') is None
+                     and isinstance(loc_text.extra.get('tracking'), dict)
+                     and loc_text.extra['tracking']['status'] == 'tracked'
+                     and drift is not None and drift < 0.03,
+                     {'target_id': rec_text.get('target_id'),
+                      'candidate': cand_text.get('candidate_id'),
+                      'point': (rec_text.get('point_3d') or {}).get('xyz'),
+                      'drift_m': drift,
+                      'tracking': (loc_text.extra.get('tracking') or {}).get('status')})
+
         before = (backend.capture_count, bound.seq,
                   service.latest_snapshot()['snapshot_id'])
         rgb_error = _rejected(tools['look'], mode='rgb')
@@ -302,6 +327,25 @@ def run(out_dir=None):
                      {'status': rec_rgb['status'],
                       'reject_reason': rec_rgb['reject_reason'],
                       'active': active})
+
+        loc_text_nf = tools_nf['locate'](text='红色方块')
+        rec_text_nf = loc_text_nf.extra['observation']
+        cand_nf = (rec_text_nf.get('candidates') or [{}])[0]
+        report.check('nodepth_locate_text_2d_only_with_reason',
+                     rec_text_nf['status'] == '2d_only'
+                     and rec_text_nf['reject_reason'] == 'near_field_rgb_only'
+                     and rec_text_nf['point_3d'] is None
+                     and rec_text_nf['depth'] is None
+                     and rec_text_nf['pixel_region'] is not None
+                     and len(rec_text_nf.get('candidates') or []) == 1
+                     and cand_nf.get('status') == '2d_only'
+                     and cand_nf.get('reject_reason') == 'near_field_rgb_only'
+                     and rec_text_nf['selection']['parsed']['colour'] == 'red'
+                     and rec_text_nf.get('clarification') is None,
+                     {'status': rec_text_nf['status'],
+                      'reason': rec_text_nf['reject_reason'],
+                      'candidate_status': cand_nf.get('status'),
+                      'pixel_region': rec_text_nf.get('pixel_region')})
     finally:
         for service, owned, store in services:
             try:

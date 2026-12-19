@@ -392,7 +392,9 @@ def main():
                dev_consistent)))
 
         # Q3: 端点有解但路径中间点无解 → 区分 endpoint_reachable 与 path_unreachable
-        path_case = rc.plan_grasp([0.24, 0.055, 0.08], collision_check=None)
+        # （0.15 m 高抓取点终点可达，但抬升路径末段超出可达壳；低抓取点 z≤0.13
+        #  的接近路径与 trajectory.build 一致，预抓点高度固定 0.300 m。）
+        path_case = rc.plan_grasp([0.24, 0.06, 0.15], collision_check=None)
         results.append(check(
             'Q3_path_unreachable_distinct_from_endpoint',
             path_case['status'] == 'path_unreachable'
