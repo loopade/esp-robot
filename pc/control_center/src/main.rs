@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     env,
     io::{self, Read},
     net::{Ipv4Addr, UdpSocket},
@@ -51,9 +52,9 @@ struct TelemetryState {
     peer: Option<String>,
     payload: Option<Value>,
     updated: Option<Instant>,
-    /// 机械臂遥测单独一格：底盘包与臂包共用 4211，互相覆盖会让页面抖动。
-    arm: Option<Value>,
-    arm_updated: Option<Instant>,
+    /// 机械臂遥测按发包 IP 分槽：真机与孪生共用组播 4211 且字段相同，
+    /// 单槽会被后到的包覆盖，页面于是显示另一台臂的状态。
+    arms: HashMap<String, (Value, Instant)>,
     devices: Vec<Value>,
 }
 
@@ -163,8 +164,7 @@ fn telemetry_loop(telemetry: Arc<Mutex<TelemetryState>>) -> io::Result<()> {
             // the web page instead of replacing it with a packet without pose.
             if packet_type != Some("hello") {
                 if is_arm_state {
-                    state.arm = Some(payload);
-                    state.arm_updated = Some(Instant::now());
+                    state.arms.insert(peer.ip().to_string(), (payload, Instant::now()));
                 } else {
                     state.peer = Some(peer.to_string());
                     state.payload = Some(payload);
@@ -281,6 +281,28 @@ fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(header("Content-Type", "application/json; charset=utf-8"))
 }
 
+/// 网页指明目标 IP 时只回那台臂的遥测；未指明时沿用旧行为回最新一份。
+fn selected_arm(state: &TelemetryState, host: Option<&str>) -> (Option<Value>, Option<u64>) {
+    let entry = match host.filter(|host| !host.is_empty()) {
+        Some(host) => state
+            .arms
+            .get(host)
+            .or_else(|| state.arms.get(host.split(':').next().unwrap_or(host))),
+        None => state
+            .arms
+            .iter()
+            .max_by_key(|(_, (_, updated))| *updated)
+            .map(|(_, entry)| entry),
+    };
+    match entry {
+        Some((payload, updated)) => (
+            Some(payload.clone()),
+            Some(updated.elapsed().as_millis() as u64),
+        ),
+        None => (None, None),
+    }
+}
+
 fn web() -> io::Result<()> {
     let control = Arc::new(Mutex::new(ControlState::default()));
     let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
@@ -333,13 +355,17 @@ fn web() -> io::Result<()> {
                 let age = telemetry
                     .updated
                     .map(|time| time.elapsed().as_millis() as u64);
-                let arm_age = telemetry
-                    .arm_updated
-                    .map(|time| time.elapsed().as_millis() as u64);
+                let requested_host = request.url().split_once('?').and_then(|(_, query)| {
+                    query.split('&').find_map(|pair| {
+                        let (key, value) = pair.split_once('=')?;
+                        (key == "host").then_some(value)
+                    })
+                });
+                let (arm, arm_age) = selected_arm(&telemetry, requested_host);
                 let _ = request.respond(json_response(json!({
                     "command": {"left":command.left,"right":command.right,"armed":command.armed && command.updated.elapsed() <= DEADMAN},
                     "telemetry":telemetry.payload,"peer":telemetry.peer,"telemetry_age_ms":age,
-                    "arm":telemetry.arm,"arm_age_ms":arm_age,
+                    "arm":arm,"arm_age_ms":arm_age,
                     "online": age.map(|value| value < 1000).unwrap_or(false) || !telemetry.devices.is_empty(),
                     "devices": telemetry.devices
                 })));

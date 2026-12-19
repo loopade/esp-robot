@@ -132,7 +132,15 @@ for(let i=1;i<=JOINT_COUNT;i++){
   $('limits').append(limit);
 }
 function pick(h){$('host').value=h;$('dev').value=h}
-$('dev').onchange=e=>pick(e.target.value);
+$('dev').onchange=e=>{
+  const old=$('host').value.trim(),next=e.target.value;
+  // 换目标先停旧臂，否则旧臂上未完成的 100 ms 续发循环会继续发目标。
+  if(old&&old!==next){
+    stopArmBurst();armEnabled=false;lastArmEdit=Date.now();
+    post('/api/arm/control',{host:old,action:'stop'});
+  }
+  pick(next);
+};
 let limitsEdited=false,lastLimitsRequest=null;
 document.querySelectorAll('.joint-limit input').forEach(x=>x.oninput=()=>{limitsEdited=true});
 function syncJointLimits(minimum,maximum){
@@ -221,7 +229,18 @@ async function saveStartupPose(){
 $('saveStartup').onclick=saveStartupPose;
 
 /* ---------- 遥测 ---------- */
-let lastTelemetry=null;
+let lastTelemetry=null,discoveredArms=null;
+// 下拉框只在设备集合变化时重建；每 500 ms 重建会让用户的选择被重置。
+function syncArmList(list){
+  const key=list.map(d=>d.peer+'|'+(d.name||'')).join(';');
+  if(key===discoveredArms)return;
+  const selected=$('dev').value;
+  discoveredArms=key;
+  $('dev').innerHTML=list.length
+    ?list.map(d=>`<option value="${d.peer}">${d.name||'机械臂'} · ${d.peer}</option>`).join('')
+    :'<option value="">未发现机械臂</option>';
+  if([...$('dev').options].some(o=>o.value===selected))$('dev').value=selected;
+}
 function syncArmFromTelemetry(angles){
   // Do not let a stale telemetry packet overwrite a value while the user is
   // dragging or immediately after a command was sent.
@@ -236,7 +255,8 @@ function syncArmFromTelemetry(angles){
 }
 async function refresh(){
   try{
-    const s=await fetch('/api/state').then(r=>r.json());
+    const host=$('host').value.trim();
+    const s=await fetch('/api/state'+(host?'?host='+encodeURIComponent(host):'')).then(r=>r.json());
     const c=s.telemetry||{};   // 底盘遥测
     const t=s.arm||{};         // 机械臂遥测，单独一格，不会再被底盘包覆盖
     lastTelemetry=t;
@@ -270,10 +290,10 @@ async function refresh(){
       $('estopStatus').textContent='机械臂已确认停止（原地保持）';estopAt=0;
     }
 
-    let a=(s.devices||[]).filter(d=>d.device==='arm'||d.control_port===8888||d.type==='hello');
+    const a=(s.devices||[]).filter(d=>d.device==='arm'||d.control_port===8888||d.type==='hello').sort((x,y)=>String(x.peer).localeCompare(String(y.peer)));
     $('dc').textContent=(s.devices||[]).length;
-    $('dev').innerHTML=a.length?a.map(d=>`<option value="${d.peer}">${d.name||'机械臂'} · ${d.peer}</option>`):'<option value="">未发现机械臂</option>';
-    if(a[0]&&!$('host').value)pick(a[0].peer)
+    syncArmList(a);
+    if(a.length&&!$('host').value)pick((a.find(d=>d.name==='arm-esp32')||a[0]).peer)
 
     if(otaWatch){
       const age=s.telemetry_age_ms;
