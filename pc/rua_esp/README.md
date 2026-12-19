@@ -75,20 +75,32 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 | `verify_observation.py` | 只读观测验收（孪生 + 回放，不依赖 `uni_robot_agent`） | 每次在 `.workbuddy/tmp/observation_fp/` 新建唯一目录，不按端口强杀、不删既有输出 |
 | `verify_observation_regression.py` | 返工反例与脚本安全回归（选点归属/深度洞、延迟与过期、外参来源、尺寸与哈希、实时取代、端口占用与占位文件） | 需 numpy/cv2/mujoco；内含原验收复跑 |
 | `verify_observation_framework.py` | 框架 direct 工具链路验收：`ObservationTools` → `EnvironmentService` → 孪生 HTTP，覆盖默认服务与 `--no-depth` | 需已安装 `uni-robot-agent` 0.2.x，缺依赖退出码 2，不算通过 |
-| `verify_reachability.py` | Q + P + T 验收：IK 回代与最近解、路径分层与干涉、观测选站位、收臂停车重测、底盘屏蔽反证 | 仿真真值只用于独立评测，不传给规划器或观测工具 |
-| `verify_gp.py` | G + P 验收：中文指物候选/歧义追问/左右选定/遮挡与跟踪丢失/近场 2D/逐帧 history 重投影；文本停靠主链路与 8.4 分阶段抓取/持物/交付记录（含预置对齐位对照与能力探测） | 临时派生场景写在系统临时目录（结束删除），不改正式场景；仿真真值仅用于独立评测与阶段记录，报告 `runs/verify_gp_report.json` |
+| `verify_reachability.py` | Q + P + T 软件回归：IK 回代与最近解、路径分层与干涉、观测选站位、收臂停车重测、底盘屏蔽反证 | 仿真真值只用于独立评测，不传给规划器或观测工具 |
+| `verify_gp.py` | G + P 软件回归：中文指物候选/歧义追问/左右选定/遮挡与跟踪丢失/近场 2D/逐帧 history 重投影；文本停靠主链路与 8.4 分阶段抓取/持物/交付记录（含预置对齐位对照与能力探测） | 临时派生场景写在系统临时目录（结束删除），不改正式场景；仿真真值仅用于独立评测与阶段记录，报告 `runs/verify_gp_report.json` |
 | `install_integration.py` | 把 integration 复制到框架安装目录（幂等，`--check` 只比对） | 框架无 entry-point 扫描，只能放这里 |
 | `verify_adapter.py` | 适配层验收：backend 直调 + 框架 `EnvironmentService` 真实链路 | 需孪生在跑（8899） |
 | `live_view.py` | 三路实时画面汇聚（8892）：孪生总览 + 上帝视角 0401 + 第一人称鹅头 | 独占真实相机，只能单实例；见上节 |
 
 `runs/` 是运行时产物（episode 目录、日志、策略摘要、验收报告），不入库。
 
-## 验收
+## 车载能力验收
+
+执行 `GOOSE_ARCHITECTURE.md` 第 5.2 节。仓库根目录运行（Python 3.12、numpy、opencv-python-headless、mujoco、scipy，需正式 xacro 和网格）。本机可直接用以下离线命令。
+
+```powershell
+& "$env:USERPROFILE\.local\bin\uv.exe" run --offline --isolated --python 3.12 --with numpy --with opencv-python-headless --with mujoco --with scipy python -B -X utf8 pc/rua_esp/verify_fpv.py
+```
+
+- 查看 `pc/rua_esp/runs/fpv/<场景名>/report.json`、`start.png` 和五张对照图（左实拍、右孪生）。原图取本机 `.workbuddy/archive/fpv_reference/cal3_fpv_<tag>.jpg`，摘要和指令见 `pc/calibration/fpv_reference.json`。图像缺失或摘要不符时不得引用旧图。角度回放只用运动学，不接真机。退出 1 表示发现反证，2 表示缺证，0 仅表示两场景通过粗检。
+- `verify_reachability.py` 与 `verify_gp.py` 默认先检查各自场景。发现反证即停止。粗检符合后运行回归，回归失败退出 1，成功仍退出 2 等待独立能力复验。当前没有自动签发整机通过的入口。
+- 显式 `--self-test` 仅复跑软件，成功退出 0。报告标记 `software_only`。按 `stages.main_flow` 与 `main_flow_images` 核对本次主流程，未到达阶段不取旧图。预置对照和失败记录检查不计入主流程成功数。
+
+## 软件回归与演示
 
 ```bash
 python verify_adapter.py     # 适配层被框架接受：9/9
-python verify_reachability.py  # 可达性/选站位/停车重测（Q + P + T）：16/16，缺项单列
-python verify_gp.py           # 中文指物/跟踪与换目标停靠复测（G + P）：24/24，缺项单列
+python verify_reachability.py --self-test  # Q + P + T 软件回归
+python verify_gp.py --self-test            # G + P 软件回归
 python grasp_demo.py         # 端到端抓取：18/18 waypoint，物体 80→322 mm
 # 只读观测按下方「只读观测复验」先检查脚本安全性
 ```
@@ -114,7 +126,6 @@ python pc/rua_esp/verify_observation.py             # 21/21（孪生 + 回放；
 python pc/rua_esp/verify_observation_regression.py  # 16/16（新反例与脚本安全；内含原验收复跑 21/21）
 python pc/rua_esp/verify_observation_framework.py   # 8/8（真实框架服务 → 孪生 HTTP，需已安装 uni-robot-agent 0.2.x）
 python pc/rua_esp/verify_adapter.py                 # 9/9（需孪生在跑，8899）
-python pc/rua_esp/verify_gp.py                      # 24/24（G + P；缺项单列）
 python pc/twin/verify_twin.py                       # 15/15
 python pc/twin/verify_twin_mobility.py              # 10/10
 ```
@@ -130,21 +141,7 @@ python pc/twin/verify_twin_mobility.py              # 10/10
 - **选站位与停车重测**（`propose_stance`）：以 `trajectory.build()` 标称夹持点 XY `(0.240, 0.060)` 为标称工位，Z 保持观测值并由 `plan_grasp` 验证；返回 `forward_m = target.x − 0.240`、`lateral_m = target.y − 0.060`、`yaw_rad=0`。首版只支持直行停靠：横向偏差 >`0.015 m` 返回 `requires_lateral_motion`，标称工位不可达返回 `no_feasible_stance`。行驶用正常 AUT1 指令（`chassis.py`，300 ms 无有效包清零），收臂到 URDF 零位后直行、停车 disarm，再取新帧 `look` + `locate` 重新定位并重规划；新 `look` 使旧观测以 `superseded_by_new_look` 退入 `invalidations`，复核只用最终新帧（有活动文本跟踪时以 `tracked_frame_updated` 退入历史，见下节）。
 - **接近路径几何**：预抓点固定高度 `0.300 m`、XY 为观测点加偏移（`pre − 标称夹持点`），与 `trajectory.build` 共用 `NOMINAL_GRASP_XY_M`/`PRE_GRASP_M`；观测点 Z 只作为抓取高度由 IK 验证。低观测点不再把预抓点一起压低，否则接近路径中间点会跌出可达壳。
 
-验收命令与结果（2026-12-19，本机隔离环境；报告 `runs/verify_reachability_report.json`）：
-
-```bash
-python pc/rua_esp/verify_reachability.py   # 16/16；缺项单列 bench_measured_10_reachable_poses
-```
-
-- Q1：200 组随机关节角 FK→解析 IK→FK 最大残差 `0.000000 mm`（阈值 <0.5 mm）。
-- Q2：`solve_pose_report([0.60, 0.10, 0.20])` 无解返回最近可达解，偏差 `0.3463 m`，回代残差 `0.000000 mm`，关节在限位内。
-- Q3：`[0.24, 0.06, 0.15]` 终点有解但路径中间点无解（`path_unreachable`，`failed_waypoint=lift_4`）。
-- Q4：同一目标无障碍 `reachable`、加障碍 `path_interference`（终点仍可达，风险段 `approach_1_to_approach_2`）。
-- T1–T6：初始观测 `located_3d` 但 `endpoint_unreachable`（最近偏差 `0.1703 m`）→ `stance_proposed`（前进 `0.2401 m`、横向 `−0.0049 m`）→ 收臂直行停车（全程最大关节偏离 `0.000°`，阈值 ≤1°）→ 新帧重定位复核 `reachable`，独立评测车身 x=`0.2390 m`、底盘 `disarmed`；旧观测 `superseded_by_new_look`，实时层仅最终观测。
-- T7 反证：屏蔽底盘执行（`chassis_enabled=False`，仍收包计数）时同一流程失败，原因 `stance_not_reached_no_observation_progress`，`chassis_ignored=61`，最终规划 `endpoint_unreachable`。
-- E1–E5：仅二维/扣留车身点 → `insufficient_evidence`；低目标标称工位不可达 → `no_feasible_stance`；横向超差 → `requires_lateral_motion`；无碰撞模型 → `path_unverified`。
-
-**缺项（不代填）**：任务 Q 要求的「10 个台架实测可达位姿全部有解」缺真机台架实测数据，报告 `missing` 单列 `bench_measured_10_reachable_poses`，不计入 16/16。场景 `pc/twin/scene_parking.json` 为仿真用（目标块世界 `[0.50, 0.06, 0.08]`，初始可见但超出臂展，非实物标定）。
+用 `python pc/rua_esp/verify_reachability.py --self-test` 检查 Q1–Q4 运动学、T1–T7 停靠与底盘禁行反例、E1–E5 拒绝条件。见 `runs/verify_reachability_report.json`。停车后用仿真 RGB-D 复核，车载视野、近场 RGB 和台架 10 个实测位姿均另验。
 
 ## 中文指物、轻量跟踪与换目标复测（G + P）
 
@@ -156,17 +153,7 @@ python pc/rua_esp/verify_reachability.py   # 16/16；缺项单列 bench_measured
 - **近场纯 RGB**：`look('rgb')` 不取整帧深度，`locate(text)` 返回 `2d_only/near_field_rgb_only`、候选同样只标 `2d_only`，跟踪 history 保留该帧（`depth_available=false`、无三维点）；再由 `look('rgbd')` 重获三维。
 - **观测/停靠交接**：`locate(text)` 成功时以当前观测驱动 `propose_stance`/`plan_from_observation`；行驶停车后用新帧重新定位复核，旧观测按是否存在活动跟踪以 `tracked_frame_updated` 或 `superseded_by_new_look` 退入历史（`target_reidentified` 标记显式重指认替换）。
 
-验收命令与结果（2026-12-19，本机隔离环境；报告 `runs/verify_gp_report.json`）：
-
-```bash
-python pc/rua_esp/verify_gp.py   # 24/24（G1–G13、P1–P4、S1–S7）；缺项单列
-```
-
-- **G 组（测量与跟踪）**：唯一候选来源/像素区域/三维点与独立射线-包围盒真值差 `0.07 mm`（物体中心距 `28.085 mm` > 5 mm 容差）；`那个东西`/`红色杯子` → `text_unparsed` 且实时层不变；近场 RGB 2D-only 跟踪保持二维并可恢复三维；同类诱饵（世界 `[0.46,0.12,0.08]`）→ 2 候选、追问载荷（问题含「2」、左/右 options）、无实时点；左/右选定误差均 `0.07 mm`、旧观测 `target_reidentified`；再 `look` 因同类歧义丢失并撤下实时点（`2d_only` 保留区域/证据帧/原因），重新 `locate(text)` 恢复（新观测）；静态遮挡 `no_grounding_match`、无候选、规划 `insufficient_evidence`；转向 5 次后 6 帧 history 全部绑定（`entries_with_point=6`、最大重投影残差 `0.005801 px`）；继续转向至第 11 步跟踪丢失（`tracking_lost`、`disarmed`、实时层空、规划 `insufficient_evidence/tracking_lost`），转回 1 步重新指认恢复跟踪。
-- **P 组（文本观测驱动停靠）**：初始文本点 `[0.44007, 0.05517, 0.09919]`（`endpoint_unreachable`），`propose_stance` 得前进 `0.20007 m`、横向 `−0.00483 m`（`workspace_check=path_unverified`）；低 Z 判定性回归：固定预抓点高度 `0.300 m` 时 `path_unverified` 且 `trajectory.build` 通过，旧固定 Z 偏移（预抓点 z `0.2692`）则 `path_unreachable`；文本停靠主链路收臂直行（全程关节偏离 `0.000°`）、停在独立世界 x=`0.188 m`（底盘 `disarmed`）、新帧 `twin-000005` 重定位 `[0.25197, 0.05572, 0.11297]` 并重规划 `reachable`；停车后近场 `look('rgb')` + `locate(text)` 只回 `2d_only/near_field_rgb_only`（783 像素区域），旧观测退入历史。
-- **8.4 分阶段记录（主链路）**：停靠 `success`；按观测表面点规划的 18 点轨迹执行到位（终误差 `0.0°`）但抓取 `failed`（`object_not_lifted_at_observed_surface_point`，物体 z 维持 `0.08 m`）——独立真值块中心在车身系为 `[0.272, 0.06, 0.0801]`，规划点距其 XY 为 `0.0205 m`（> 块 x 半宽 `0.020 m`）；按约定不声称持物/交付（`hold=not_reached`、`delivery=not_reached`），列为近场表面点与中心估计的能力边界。
-- **8.4 对照（预置对齐位 `[0.22,0,0]`，非自动停靠链路）**：已验证 18 点轨迹抓取抬升成功（物体 z `0.08 → 0.3196 m`）；抬升后车载相机红像素 `0 < 80`、`locate(text)` 为 `rejected/no_grounding_match`，视觉不可判读而暂停（`hold=delivery=suspended_visual_unreadable`，不声称已交付）。能力探测（不计任务阶段结论）：高抬 z≈`0.33 m` 平移 8 段全程保持持物（最小物体 z `0.3157 m`）；从上述高度竖直下降到目标 `[0.20,0.12,0.13]` 时第 1 段即滑脱（z `0.2636 → 0.08 m`），`released=false`、`delivered_claimed=false`。仿真场景的 `collision.grasp_weld` 等接触设定见 `scene_grounding.json`；货物真值只在独立评测中读取。
-- **缺项（不代填，报告 `missing`）**：`near_field_rgb_visual_servo_and_real_grasp_delivery`（近场 RGB 视觉伺服与实机抓取/持物/交付待第 8.4 节真机实测，无真机）；`bench_measured_10_reachable_poses`（仍缺台架 10 个实测可达位姿）。`pc/twin/scene_grounding.json` 为仿真场景（从 `scene_parking.json` 派生，目标块改到世界 `[0.46, 0.06, 0.08]`，assumed 相机安装位不变），非实物标定。
+用 `python pc/rua_esp/verify_gp.py --self-test` 检查 G1–G13 词表、跟踪与拒绝，P1–P4 停靠和 RGB 接口，S1–S7 阶段记录。见 `runs/verify_gp_report.json`。停车后使用 RGB-D 规划，随后 RGB 只测二维返回与旧点撤销。主流程仍执行先前计划，不能据此宣称已用 RGB 复核抓点。
 
 ## 只读观测（`look` / `locate`）
 

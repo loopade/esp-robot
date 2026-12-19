@@ -1,4 +1,4 @@
-"""任务 Q+P+T 验收：可达性/最近解、路径干涉、观测选站位与停车重测。
+"""任务 Q+P+T 软件回归：可达性/最近解、路径干涉、观测选站位与停车重测。
 
     python pc/rua_esp/verify_reachability.py
 
@@ -361,6 +361,7 @@ def main():
     missing = ['bench_measured_10_reachable_poses: 缺真机台架实测数据（任务 Q 要求 10 个实测可达位姿全部有解）']
     workdir = tempfile.mkdtemp(prefix='verify-reach-')
     report = {'schema': 'esp_reachability_report_v1', 'scene': SCENE,
+              'scope': 'software_only', 'task_acceptance': 'unverified',
               'missing': missing, 'checks': [], 'runs': {}}
     try:
         # Q1: 200 组随机关节角 FK→解析 IK→FK 回代残差 < 0.5 mm
@@ -561,7 +562,7 @@ def main():
         os.makedirs(os.path.dirname(REPORT), exist_ok=True)
         with open(REPORT, 'w', encoding='utf-8') as handle:
             json.dump(report, handle, ensure_ascii=False, indent=2)
-        print('\nSUMMARY %d/%d pass' % (passed, len(results)))
+        print('\nSOFTWARE %d/%d | 车载停靠能力未验收' % (passed, len(results)))
         print('report: %s' % REPORT)
         if missing:
             print('MISSING: ' + '; '.join(missing))
@@ -573,4 +574,6 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    from verify_fpv import preflight
+    self_test = preflight(SCENE)
+    raise SystemExit(main() or (0 if self_test else 2))

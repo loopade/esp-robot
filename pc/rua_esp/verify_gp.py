@@ -1,4 +1,4 @@
-"""任务 G + P 验收：中文指物、候选与追问、轻量跟踪/重投影，以及换目标后的文本停靠与抓取分阶段记录。
+"""任务 G + P 软件回归：中文指物、跟踪、文本停靠与抓取分阶段记录。
 
     <python with numpy/cv2/mujoco> pc/rua_esp/verify_gp.py
 
@@ -19,7 +19,7 @@ x=0.50 改到 x=0.46（换目标位置），保留同一 assumed camera 安装�
     抓取轨迹的抬升、抬升后车载相机不可判读、高抬平移持物与下降滑脱能力边界。
     仿真真值只用于独立评测与阶段记录，不传给规划器或观测工具。
 
-缺项（不代填）：近场 RGB 视觉伺服与实机抓取/持物/交付待第 8.4 节真机实测；
+停车后用 RGB-D 规划，RGB 只测接口，未验证近场闭环。实机抓取/持物/交付待实测；
 10 个台架实测可达位姿仍缺真机数据。
 """
 from __future__ import annotations
@@ -32,7 +32,9 @@ import shutil
 import sys
 import tempfile
 import time
+from pathlib import Path
 
+import cv2
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -220,12 +222,14 @@ def _turn(rig, left, right, seconds=0.06):
     return rig.stop_chassis()
 
 
-def park_by_text(rig, oracle, max_attempts=18, text=TEXT):
+def park_by_text(rig, oracle, max_attempts=18, text=TEXT, snapshot=None):
     """确定性文本停靠流程：look+locate(text) → 判不可达 → 选站位 → 收臂行驶停车 → 新帧复核。"""
     trace = {'attempts': [], 'stowed_ok': rig.stow_arm()}
     if trace['stowed_ok']:
         rig.arm_max_dev_deg = 0.0
     look = rig.unit.look('rgbd')
+    if snapshot:
+        snapshot('start', rig.unit.last_frame.rgb)
     obs = rig.unit.locate(text=text)
     if obs.get('status') != 'located_3d':
         return {'success': False, 'reason': 'initial_target_not_located_3d',
@@ -385,10 +389,12 @@ def _joints_for_point(point, jaw_deg):
     return [math.radians(float(joints[name])) for name in tj.ORDER]
 
 
-def _execute_waypoints(rig, waypoints, hold_s=1.2, settle_s=0.4):
+def _execute_waypoints(rig, waypoints, hold_s=1.2, settle_s=0.4, pregrasp=None):
     errors = []
-    for wp in waypoints:
+    for index, wp in enumerate(waypoints):
         rig.step(hold_s, arm_goal=wp)
+        if index == 1 and pregrasp:
+            pregrasp('pregrasp', rig.twin.capture(include_depth=False)['rgb'])
         cur = rig.twin.plant.telemetry()['current_deg']
         errors.append(round(max(abs(math.degrees(a) - b)
                                 for a, b in zip(wp, cur)), 3))
@@ -877,7 +883,16 @@ def run(workdir=None):
         rig = Rig(base_path)
         try:
             oracle = TwinCollisionOracle(rig.twin, ignore=('block',))
-            park = park_by_text(rig, oracle)
+            images = {}
+
+            def snapshot(stage, rgb):
+                path = Path(REPORT).parent / 'gp_frames' / (stage + '.png')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not cv2.imwrite(str(path), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+                    raise OSError(path)
+                images[stage] = str(path.relative_to(Path(REPORT).parent))
+
+            park = park_by_text(rig, oracle, snapshot=snapshot)
             trace = park.get('trace', {})
             initial = park.get('initial') or {}
             final_obs = park.get('final_observation') or {}
@@ -911,6 +926,7 @@ def run(workdir=None):
                  'final_frame': (final_obs.get('evidence_frames') or [None])[0]})
             # 近场 RGB 确认实例（不取整帧深度）
             look_rgb = rig.unit.look('rgb')
+            snapshot('parked', rig.unit.last_frame.rgb)
             rec_rgb = rig.unit.locate(text=TEXT)
             cand_rgb = (rec_rgb.get('candidates') or [{}])[0]
             active_rgb = rig.unit.active_observations()
@@ -938,11 +954,12 @@ def run(workdir=None):
                                      if item.get('observation_id')
                                      == final_obs.get('observation_id')]})
 
-            # 8.4 主链路抓取尝试：用进入近场前的 located_3d 观测规划轨迹（关节序列由 IK 生成）
+            # 仅作回归：沿用停车后 RGB-D 计划，不能证明 RGB 闭环。
             if final_plan.get('status') == 'reachable' and park.get('success') is True:
                 waypoints = _waypoints_from_plan(final_plan)
                 before = _block_pose(rig)
-                exec_info = _execute_waypoints(rig, waypoints)
+                exec_info = _execute_waypoints(rig, waypoints, pregrasp=snapshot)
+                snapshot('after_lift_attempt', rig.twin.capture(include_depth=False)['rgb'])
                 after = _block_pose(rig)
                 lifted = bool(float(after[2] - before[2]) >= 0.10
                               and float(after[2]) > 0.20)
@@ -1255,14 +1272,16 @@ def run(workdir=None):
             rig.close()
 
         missing = [
-            'near_field_rgb_visual_servo_and_real_grasp_delivery: 近场 RGB 视觉伺服与'
-            '实机抓取/持物/交付待第 8.4 节真机实测（无真机）',
+            'near_field_rgb_loop: 停车后用 RGB-D 规划，未验证近场 RGB 闭环',
+            'real_grasp_delivery: 实机抓取/持物/交付待第 8.4 节实测',
             'bench_measured_10_reachable_poses: 仍缺台架 10 个实测可达位姿（任务 Q/P）',
         ]
         failed = [item['name'] for item in report.cases if not item['pass']]
         passed = len(report.cases) - len(failed)
         output = {
             'schema': 'esp_gp_report_v1', 'scene': SCENE,
+            'scope': 'software_only', 'task_acceptance': 'unverified',
+            'main_flow_images': images,
             'scope_note': '中文指物/点选的测量与运动能力 与 8.4 抓取分阶段复核分开记录；'
                           '仿真真值仅用于独立评测与阶段记录，不传给规划器或观测工具。',
             'missing': missing, 'stages': stages,
@@ -1274,7 +1293,9 @@ def run(workdir=None):
         os.makedirs(os.path.dirname(REPORT), exist_ok=True)
         with open(REPORT, 'w', encoding='utf-8') as handle:
             json.dump(output, handle, ensure_ascii=False, indent=2)
-        print('\nSUMMARY %d/%d pass' % (passed, len(report.cases)), flush=True)
+        flow = stages['main_flow']
+        print('\nSOFTWARE %d/%d | 近场闭环未验收' % (passed, len(report.cases)))
+        print('MAIN', {k: flow[k]['status'] for k in ('parking', 'grasp', 'hold', 'delivery')})
         print('report: %s' % REPORT)
         for item in missing:
             print('MISSING: %s' % item)
@@ -1287,4 +1308,8 @@ def run(workdir=None):
 
 
 if __name__ == '__main__':
-    raise SystemExit(0 if run() else 1)
+    from verify_fpv import preflight
+    self_test = preflight(SCENE)
+    if not run():
+        raise SystemExit(1)
+    raise SystemExit(0 if self_test else 2)
