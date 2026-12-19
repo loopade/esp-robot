@@ -92,6 +92,7 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 ```
 
 - 查看 `pc/rua_esp/runs/fpv/<场景名>/report.json`、`start.png` 和五张对照图（左实拍、右孪生）。原图取本机 `.workbuddy/archive/fpv_reference/cal3_fpv_<tag>.jpg`，摘要和指令见 `pc/calibration/fpv_reference.json`。图像缺失或摘要不符时不得引用旧图。角度回放只用运动学，不接真机。退出 1 表示发现反证，2 表示缺证，0 仅表示两场景通过粗检。
+- 当前复核（2026-12-19）：两场景均 `failed`（`initial_target_center_occluded_or_absent`、`missing_jaw_in_replay`）。量化核对、留出资格与剩余误差见 `FACTS.md`「车载视觉基准」；G0 未通过期间不得据此标记车载能力。
 - `verify_reachability.py` 与 `verify_gp.py` 默认先检查各自场景。发现反证即停止。粗检符合后运行回归，回归失败退出 1，成功仍退出 2 等待独立能力复验。当前没有自动签发整机通过的入口。
 - 显式 `--self-test` 仅复跑软件，成功退出 0。报告标记 `software_only`。按 `stages.main_flow` 与 `main_flow_images` 核对本次主流程，未到达阶段不取旧图。预置对照和失败记录检查不计入主流程成功数。
 
