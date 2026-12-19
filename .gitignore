@@ -37,3 +37,6 @@ pc/rua_esp/runs/
 
 # MuJoCo 运行时告警日志（软体场景会写在工作目录）
 MUJOCO_LOG.TXT
+
+# WorkBuddy 预览面板自动生成的画布缓存（二进制布局，文件名随当前预览变化）
+*.miora
