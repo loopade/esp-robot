@@ -82,22 +82,34 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 ```bash
 python verify_adapter.py     # 适配层被框架接受：9/9
 python grasp_demo.py         # 端到端抓取：18/18 waypoint，物体 80→322 mm
-python verify_observation.py # 只读观测（孪生 + 回放）：20/20
+# 只读观测按下方「只读观测复验」先检查脚本安全性
 ```
 
 `verify_adapter.py` 每条都带判定性，不是自洽性指标：越界关节必须被**拒收**（静默
 截断即 FAIL）；`finish` 的 `task_success` 必须是 `None`（敢报 True/False 即 FAIL）；
 native 关节通道必须被接受且计入 `native_steps`。
 
+## 只读观测复验
+
+依据 `FACTS.md` 的远近场感知契约和架构第 5.4、6、7、8.1 节。仅用离线数据、回放和隔离孪生，不启用真机。下列数值为测试输入。
+
+1. 先修 `verify_observation.py` 的进程和目录管理。移除按端口强杀进程和递归删除既有输出的逻辑。占用端口应换空闲端口或明确退出。只关闭自己启动的服务，启动异常也要收尾。用占位服务和预置文件验证二者不受影响，再运行原有验收。
+2. 在 `observation.py` 验证选点归属。1 m 背景中点击 3×3 的 0.65 m 前景，允许定位到前景或明确拒绝。中心换成深度洞时只回二维。两者都不得报背景距离。保留清晰平面的成功对照。
+3. 分开测试采集延迟和接收后过期。用同一时基注入采集后 2 s 才到达的帧，到达即拒绝。追查 `twin.py`、`backend.py`、`observation_tools.py` 和核心中的时间传递，不能用计数器或接收时间代替采集时间。回放使用回放时钟。
+4. 实机来源配 `simulation_assumed` 外参时扣留车身点，回放同样核对原始来源。保留正确标记的孪生正例。尺寸减半却沿用原内参、清单哈希与实际 RGB 不符时，分别验证不会发布三维点。
+5. 通过框架 `direct` 的工具调用验证 `rgbd → rgb`。在相机请求和快照两端检查，成功的 RGB 调用必须从源头关深度。模式不支持时在采集前明确拒绝。旧三维点只能留在历史记录，不能继续作为当前有效点。覆盖默认服务与 `--no-depth`，返回状态与实际采集一致。
+
+将反例纳入仓库测试。分别报告原有 `python verify_observation.py`、新增用例和框架链路的命令、通过数及缺项。模拟相机的组件测试不能替代框架到孪生的联调。
+
 ## 只读观测（`look` / `locate`）
 
-`observation.py` 是回放与孪生共用的观测核心，语义按 `GOOSE_ARCHITECTURE.md` 第 6、8.1 节：
+回放与孪生共用 `observation.py`。以下为 `GOOSE_ARCHITECTURE.md` 第 6、8.1 节要求的目标行为，验收状态见第 7 节。
 
 - `look(mode)`：`rgbd` 取当帧 RGB + 深度并绑定证据帧（`frame_id`、`rgb_sha256`、标定诊断、深度有效比例、外参状态、时钟来源）；`rgb` 不取整帧深度，孪生走 `/capture?depth=0`，返回里 `depth` 为空并给出 `depth_status=near_field_rgb_only`。
 - `locate(point | box | text | target_id)`：点选/框选互斥，`box=[x_min,y_min,x_max,y_max]`、`point=[u,v]=[列,行]`，输出一条观测记录（目标 ID、选择方式、证据帧、像素区域、标定版本、可选深度及有效比例、可选三维点及参考系、来源、时间、误差范围、拒绝原因）。
 - 有当帧深度且标定匹配时，在 ROI 内按深度连续性聚类并统计离散度，取可见表面代表像素反投：`P=((u-cx)Z/fx,(v-cy)Z/fy,Z)`；外参可用再乘以 `T_base_from_optical` 发布 `base_link` 点。
 - 只回二维及原因的情形：近场无当帧深度（`near_field_rgb_only`）、标定 ID/内参不匹配（`calibration_mismatch`）、深度洞（`no_valid_depth_roi`）、有效像素不足（`insufficient_valid_depth`）、多簇无法分离（`depth_clusters_ambiguous`）、深度离散过大（`depth_too_spread`）；过期帧（超过 300 ms 预算）为 `rejected/stale_frame`。绝不填零点。
-- 外参缺失或 status 非 `verified`/`simulation_assumed` 时扣留车身点，只保留光学系点并写 `base_frame_withheld_reason`。
+- 实机外参未经核验时扣留车身点，只保留有效光学系点并写 `base_frame_withheld_reason`。`simulation_assumed` 仅适用于已确认来源的仿真数据。
 - 实时层：`located_3d`/`2d_only` 登记，过期（按采集时刻起算）或显式失效写入 `invalidations` 并退出实时层；标定代次变化时清除旧叠加层。
 - 回放：`ReplayFrameSource` 只读会话目录（`record_replay_session` 产出 `manifest.json` + PNG + float32 npy），关深度时拒绝读取深度文件；同一帧重放结果确定。
 
