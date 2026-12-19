@@ -8,7 +8,7 @@
 - 固定脚本只计工具能力，模型结单单独记（§5.2）。
 
 评测集四件（原话/输入帧/真值/允许澄清）放在 eval_set.json。
-帧来源未定：cases 为空是刻意留空，不得用假帧或单目猜测凑数。
+留出样本要求见架构第 7 节任务 R，不得用假帧或单目猜测凑真值。
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def load_evalset(path=None):
     raw = json.loads(Path(path or HERE / 'eval_set.json').read_text(encoding='utf-8'))
     cases = raw['cases']
     if not cases:
-        raise ValueError('评测集为空：帧/真值来源未定，不得用假帧凑数')
+        raise ValueError('评测集为空，任务 R 缺少带可复核真值的留出用例')
     ids = [c['id'] for c in cases]
     if len(ids) != len(set(ids)):
         raise ValueError('评测集 id 重复')
@@ -196,4 +196,4 @@ if __name__ == '__main__':
         print(f'[{"PASS" if ok else "FAIL"}] {name}')
     if failed:
         raise SystemExit(f'selfcheck 失败: {failed}')
-    print(f'selfcheck 全部通过 ({len(checks)}/{len(checks)})；评测集用例待帧来源确认后填入')
+    print(f'selfcheck 全部通过 ({len(checks)}/{len(checks)})，未运行任务 R 正式评测')

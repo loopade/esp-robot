@@ -1,7 +1,7 @@
 {
   "schema": "esp_rua_evalset_v1",
   "source": "GOOSE_ARCHITECTURE.md §7 任务 R、§3.4 模型回放评测、§5.2 第 3 步",
-  "note": "cases 刻意留空：文档要求评测素材用任务 B 的手机 RGB-D 帧，B 目前部分完成、无可用帧。帧来源（B 的帧 / 孪生渲染替代）未经项目主人拍板，不填假帧、不用单目猜测凑真值。判分口径、四类归因、记账字段、两条复跑判据已实现于 evaluate_r.py，selfcheck() 用合成用例判定判分器本身是否可信。",
+  "note": "按架构第 7 节任务 R 整理留出录像与照片，每条用例需有可复核的真值。cases 为空时不能运行正式评测。selfcheck() 仅检查判分逻辑。",
   "verdicts": ["success", "limited", "rejected", "human_intervention"],
   "attributions": ["visual_understanding", "spatial_localization", "geometry_computation", "embodied_reasoning"],
   "case_schema": {
