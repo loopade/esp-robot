@@ -143,29 +143,46 @@ class Twin:
             self._renderers[key] = mujoco.Renderer(self.model, height, width)
         return self._renderers[key]
 
-    def capture(self, camera=ASTRA):
-        """返回指定相机的 RGB-D。K 用标定文件里的真实值，T 由引擎正解给出。"""
+    def capture(self, camera=ASTRA, include_depth=True):
+        """返回指定相机的 RGB 或 RGB-D。K 用标定文件里的真实值，T 由引擎正解给出。
+
+        include_depth=False 时不渲染整帧深度（近场纯 RGB 契约：深度在源头关闭，
+        不是取回后再丢弃）。T_base_from_optical 用同一锁内的车身位姿换算到
+        base_link，和相机位姿同一时刻，供观测工具发布车身系三维点。
+        """
         cam_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, camera)
         if cam_id < 0:
             raise ValueError('没有相机 %s' % camera)
+        captured_at = time.time()
         with self.lock:
             width, height = self.calib['width'], self.calib['height']
             renderer = self._renderer(width, height)
             renderer.update_scene(self.data, camera=cam_id, scene_option=self._option)
             rgb = renderer.render().copy()
-            renderer.enable_depth_rendering()
-            renderer.update_scene(self.data, camera=cam_id, scene_option=self._option)
-            depth = renderer.render().copy()
-            renderer.disable_depth_rendering()
+            depth = None
+            if include_depth:
+                renderer.enable_depth_rendering()
+                try:
+                    renderer.update_scene(self.data, camera=cam_id, scene_option=self._option)
+                    depth = renderer.render().copy().astype(np.float32)
+                finally:
+                    renderer.disable_depth_rendering()
             cam_rot = self.data.cam_xmat[cam_id].reshape(3, 3).copy()
             cam_pos = self.data.cam_xpos[cam_id].copy()
+            base_pos = self.data.xpos[self.base_body].copy()
+            base_rot = self.data.xmat[self.base_body].reshape(3, 3).copy()
         # MuJoCo 相机：x 右、y 上、z 朝后；OpenCV 光学系：x 右、y 下、z 朝前。
         optical = np.stack([cam_rot[:, 0], -cam_rot[:, 1], -cam_rot[:, 2]], axis=1)
         transform = np.eye(4)
         transform[:3, :3] = optical
         transform[:3, 3] = cam_pos
-        return dict(rgb=rgb, depth_m=depth.astype(np.float32), intrinsic_K=self.intrinsic(),
-                    T_world_from_optical=transform, camera=camera,
+        world_from_base = np.eye(4)
+        world_from_base[:3, :3] = base_rot
+        world_from_base[:3, 3] = base_pos
+        base_from_optical = np.linalg.inv(world_from_base) @ transform
+        return dict(rgb=rgb, depth_m=depth, intrinsic_K=self.intrinsic(),
+                    T_world_from_optical=transform, T_base_from_optical=base_from_optical,
+                    captured_at=captured_at, camera=camera,
                     calibration_id=self.calib['calibration_id'])
 
     def intrinsic(self):

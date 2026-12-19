@@ -180,9 +180,9 @@ class TwinService:
             self._capture_request = None
         if request is None:
             return
-        camera, box, event = request
+        camera, include_depth, box, event = request
         try:
-            box['result'] = self.twin.capture(camera)
+            box['result'] = self.twin.capture(camera, include_depth=include_depth)
         except Exception as error:
             box['error'] = str(error)
         event.set()
@@ -212,10 +212,10 @@ class TwinService:
         if 'ok' not in box:
             raise TimeoutError('孪生主循环没有响应 reset 请求')
 
-    def request_capture(self, camera, timeout=5.0):
+    def request_capture(self, camera, include_depth=True, timeout=5.0):
         box, event = {}, threading.Event()
         with self._capture_lock:
-            self._capture_request = (camera, box, event)
+            self._capture_request = (camera, include_depth, box, event)
         event.wait(timeout)
         if 'error' in box:
             raise RuntimeError(box['error'])
@@ -339,16 +339,24 @@ def make_http(service, port):
                 self._send(200, json.dumps(service.state_cache, ensure_ascii=False).encode('utf-8'),
                            'application/json')
             elif self.path.startswith('/capture'):
-                camera = 'astra'
-                if '?' in self.path:
-                    camera = self.path.split('?', 1)[1].split('=')[-1] or 'astra'
-                capture = service.request_capture(camera)
+                from urllib.parse import parse_qs, urlparse
+                query = parse_qs(urlparse(self.path).query)
+                camera = (query.get('camera') or ['astra'])[0] or 'astra'
+                include_depth = (query.get('depth') or ['1'])[0].lower() not in ('0', 'false', 'no')
+                capture = service.request_capture(camera, include_depth=include_depth)
                 buffer = io.BytesIO()
-                np.savez_compressed(
-                    buffer, rgb=capture['rgb'], depth_m=capture['depth_m'],
-                    K=capture['intrinsic_K'], T_world_from_optical=capture['T_world_from_optical'],
+                payload = dict(
+                    rgb=capture['rgb'],
+                    K=capture['intrinsic_K'],
+                    T_world_from_optical=capture['T_world_from_optical'],
+                    T_base_from_optical=capture['T_base_from_optical'],
                     calibration_id=np.array(capture['calibration_id']),
-                    camera=np.array(capture['camera']))
+                    camera=np.array(capture['camera']),
+                    captured_at=np.float64(capture['captured_at']),
+                    depth_rendered=np.bool_(capture['depth_m'] is not None))
+                if capture['depth_m'] is not None:
+                    payload['depth_m'] = capture['depth_m']
+                np.savez_compressed(buffer, **payload)
                 self._send(200, buffer.getvalue(), 'application/octet-stream')
             elif self.path.startswith('/snapshot.jpg'):
                 astra = 'camera=astra' in self.path

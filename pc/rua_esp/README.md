@@ -63,12 +63,14 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 | `arm_link.py` | UDP 客户端：100 ms 续发、遥测、等到位 | 真机额外听遥测组播并按来源 IP 过滤（固件只在收到 `joint_goal` 后才记对端，只发 `enable` 收不到单播遥测）；`move_to(settle_s=)` 给开环舵机留静置 |
 | `backend.py` | 框架 `EnvironmentBackend` 适配：状态、校验、单步执行、回执、观测、结单 | `task_success` 恒 `None`，理由见下 |
 | `camera.py` | 相机源：孪生 HTTP RGB-D 与真机 Astra 同一返回结构 | 相机名必须进 URL，否则静默换相机 |
-| `serve.py` | 启动框架环境服务 | 一般由 `grasp_demo.py` 编排，不必手起 |
+| `serve.py` | 启动框架环境服务；`--no-depth` 让后续快照不渲染整帧深度 | 一般由 `grasp_demo.py` 编排，不必手起；近场纯 RGB 会话须带 `--no-depth` |
 | `grasp_demo.py` | 唯一入口：进程编排 | 不碰执行逻辑 |
 | `trajectory.py` | 抓取轨迹几何 + 夹持点→关节角换算 | 纯运动学，无仿真依赖 |
 | `ik_solver.py` | 解析 IK（位置 + roll）与 URDF 回代校验 | 模型从 junction 的正式 xacro 读入 |
 | `policies/grasp.py` | 固定策略：18 个 waypoint 走 `move_joints` | 每点一次工具调用，为出帧 |
-| `rua_integrations/esp_robot/` | 框架 integration 注册 + `move_joints` 工具 | 需 `install_integration.py` 装进 site-packages |
+| `rua_integrations/esp_robot/` | 框架 integration 注册 + `move_joints`、`look`/`locate` 工具 | 需 `install_integration.py` 装进 site-packages；`observation_tools.py` 需框架依赖齐全才能联调 |
+| `observation.py` | 只读观测核心：`ObservationUnit.look/locate`、孪生帧源、回放帧源、会话录制、实时层过期与失效 | 孪生与回放共用一份；字段与拒绝原因见下节 |
+| `verify_observation.py` | 只读观测验收（孪生 + 回放，不依赖 `uni_robot_agent`） | 先起临时孪生 `scene_mobility.json`，报告写 `.workbuddy/tmp/observation_fp/` |
 | `install_integration.py` | 把 integration 复制到框架安装目录（幂等，`--check` 只比对） | 框架无 entry-point 扫描，只能放这里 |
 | `verify_adapter.py` | 适配层验收：backend 直调 + 框架 `EnvironmentService` 真实链路 | 需孪生在跑 |
 | `live_view.py` | 三路实时画面汇聚（8892）：孪生总览 + 上帝视角 0401 + 第一人称鹅头 | 独占真实相机，只能单实例；见上节 |
@@ -80,11 +82,26 @@ python pc/rua_esp/live_view.py          # http://127.0.0.1:8892
 ```bash
 python verify_adapter.py     # 适配层被框架接受：9/9
 python grasp_demo.py         # 端到端抓取：18/18 waypoint，物体 80→322 mm
+python verify_observation.py # 只读观测（孪生 + 回放）：20/20
 ```
 
 `verify_adapter.py` 每条都带判定性，不是自洽性指标：越界关节必须被**拒收**（静默
 截断即 FAIL）；`finish` 的 `task_success` 必须是 `None`（敢报 True/False 即 FAIL）；
 native 关节通道必须被接受且计入 `native_steps`。
+
+## 只读观测（`look` / `locate`）
+
+`observation.py` 是回放与孪生共用的观测核心，语义按 `GOOSE_ARCHITECTURE.md` 第 6、8.1 节：
+
+- `look(mode)`：`rgbd` 取当帧 RGB + 深度并绑定证据帧（`frame_id`、`rgb_sha256`、标定诊断、深度有效比例、外参状态、时钟来源）；`rgb` 不取整帧深度，孪生走 `/capture?depth=0`，返回里 `depth` 为空并给出 `depth_status=near_field_rgb_only`。
+- `locate(point | box | text | target_id)`：点选/框选互斥，`box=[x_min,y_min,x_max,y_max]`、`point=[u,v]=[列,行]`，输出一条观测记录（目标 ID、选择方式、证据帧、像素区域、标定版本、可选深度及有效比例、可选三维点及参考系、来源、时间、误差范围、拒绝原因）。
+- 有当帧深度且标定匹配时，在 ROI 内按深度连续性聚类并统计离散度，取可见表面代表像素反投：`P=((u-cx)Z/fx,(v-cy)Z/fy,Z)`；外参可用再乘以 `T_base_from_optical` 发布 `base_link` 点。
+- 只回二维及原因的情形：近场无当帧深度（`near_field_rgb_only`）、标定 ID/内参不匹配（`calibration_mismatch`）、深度洞（`no_valid_depth_roi`）、有效像素不足（`insufficient_valid_depth`）、多簇无法分离（`depth_clusters_ambiguous`）、深度离散过大（`depth_too_spread`）；过期帧（超过 300 ms 预算）为 `rejected/stale_frame`。绝不填零点。
+- 外参缺失或 status 非 `verified`/`simulation_assumed` 时扣留车身点，只保留光学系点并写 `base_frame_withheld_reason`。
+- 实时层：`located_3d`/`2d_only` 登记，过期（按采集时刻起算）或显式失效写入 `invalidations` 并退出实时层；标定代次变化时清除旧叠加层。
+- 回放：`ReplayFrameSource` 只读会话目录（`record_replay_session` 产出 `manifest.json` + PNG + float32 npy），关深度时拒绝读取深度文件；同一帧重放结果确定。
+
+`observation_tools.py` 把同一核心接成框架工具（`OBSERVATION_MODULE` 覆盖默认 `scene` 捕获/定位），但框架依赖（pydantic 等）不齐时本机无法跑通该链路，需在完整框架环境联调；验收脚本 `verify_observation.py` 直接验证核心、孪生 HTTP 与回放。
 
 ## 能力边界（不是缺陷，是契约）
 

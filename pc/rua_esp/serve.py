@@ -30,6 +30,8 @@ def main():
     p.add_argument('--task', default=DEFAULT_TASK)
     p.add_argument('--arm-host', default='127.0.0.1', help='孪生 127.0.0.1；真机填它的 IP')
     p.add_argument('--camera-url', default='http://127.0.0.1:8899')
+    p.add_argument('--no-depth', action='store_true',
+                   help='近场模式：向孪生/相机请求 RGB 时关闭整帧深度')
     p.add_argument('--output-dir', default=os.path.join(HERE, 'runs', 'serve'))
     args = p.parse_args()
 
@@ -54,7 +56,8 @@ def main():
     print('output      : %s' % output, flush=True)
 
     serve_episode(lambda: EspBackend(arm_host=args.arm_host, camera_url=args.camera_url,
-                                     task=args.task, episode_id=args.run_id),
+                                     task=args.task, episode_id=args.run_id,
+                                     depth_enabled=not args.no_depth),
                   A, integration='esp_robot')
     # serve() 在独立线程里跑，主线程必须存活。
     try:

@@ -17,9 +17,14 @@ from dataclasses import replace
 
 from uni_robot_agent.integrations.composition import ToolModule
 from .joints_tools import JointTools, tool_policies as joints_policies
+from .observation_tools import ObservationTools, tool_policies as observation_policies
 
 # 关节序列工具：本臂位姿不可独立指定、夹爪无开度反馈，抓取轨迹只能走关节角。
 JOINTS_MODULE = ToolModule('joints', lambda session: JointTools(session.episode), joints_policies())
+# 只读观测工具：look(mode) / 点选式 locate(point|box)，语义见 GOOSE_ARCHITECTURE.md 第 6、8.1 节。
+OBSERVATION_MODULE = ToolModule('observation',
+                                lambda session: ObservationTools(session.episode),
+                                observation_policies())
 
 
 def validate_cli(args):
@@ -30,14 +35,14 @@ def validate_cli(args):
 
 
 def get_integration_spec():
-    from uni_robot_agent.integrations.episode_tools import EPISODE_MODULE, SCENE_MODULE, SKILLS_MODULE
+    from uni_robot_agent.integrations.episode_tools import EPISODE_MODULE, SKILLS_MODULE
     from uni_robot_agent.integrations.gripper import (
         GRIPPER_MODULE, build_gripper_spec, create_session,
     )
 
     spec = build_gripper_spec(name="esp_robot", create_session=create_session,
                               validate_cli=validate_cli,
-                              tool_profiles={"direct": (SKILLS_MODULE, SCENE_MODULE,
+                              tool_profiles={"direct": (SKILLS_MODULE, OBSERVATION_MODULE,
                                                         GRIPPER_MODULE, JOINTS_MODULE,
                                                         EPISODE_MODULE)})
     return replace(spec, execution_mode="replanning", allow_automatic_retry=False,

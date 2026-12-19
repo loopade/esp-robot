@@ -156,9 +156,10 @@ class EspBackend:
 
     def __init__(self, arm_host='127.0.0.1', arm_port=8888, camera_url='http://127.0.0.1:8899',
                  camera=CAM, task='把红色积木放到蓝色积木旁', episode_id='esp-twin',
-                 speed_scale=1.0):
+                 speed_scale=1.0, depth_enabled=True):
         self.link = ArmLink(arm_host, arm_port, speed_scale=speed_scale)
         self.camera_source = TwinCamera(camera_url, camera)
+        self.depth_enabled = bool(depth_enabled)
         self.episode_id = episode_id
         self.task = task
         self.state_version = 0
@@ -182,12 +183,14 @@ class EspBackend:
                     commands=['joints', 'pose'], pose_solver='native',
                     rotation='fixed', rotation_reference='measured', gripper='fixed'),
             )],
-            cameras=[CameraDescription(name=camera, role='scene', has_depth=True,
+            cameras=[CameraDescription(name=camera, role='scene', has_depth=self.depth_enabled,
                                        has_calibration=True)],
             control_frequency_hz=1.0 / 0.033,
             max_episode_steps=200,
             metadata={'arm': 'esp-4dof', 'ik': 'analytic', 'zero_pose': '大臂竖直朝上',
-                      'backend': 'udp-firmware-protocol', 'twin': True},
+                      'backend': 'udp-firmware-protocol', 'twin': True,
+                      'calibration_mode': 'twin_render',
+                      'depth_enabled': self.depth_enabled},
         )
 
     # ---- 状态 ----
@@ -354,12 +357,16 @@ class EspBackend:
     # ---- 观测 ----
     def capture(self, cameras=None, *, high_resolution=False):
         self.capture_count += 1
-        frame = self.camera_source.capture()
+        frame = self.camera_source.capture(include_depth=self.depth_enabled)
         name = (cameras or [CAM])[0]
         camera_frame = CameraFrame(
             rgb=frame['rgb'], depth_m=frame['depth_m'], intrinsic_K=frame['intrinsic_K'],
             T_world_from_optical=frame['T_world_from_optical'],
-            calibration={'id': frame['calibration_id'], 'source': 'twin-render'}).freeze()
+            calibration={'id': frame['calibration_id'], 'source': 'twin-render',
+                         'mode': 'twin_render', 'extrinsics_status': 'simulation_assumed',
+                         'extrinsics_id': 'twin_scene_mount_assumed',
+                         'T_base_from_optical': (None if frame.get('T_base_from_optical') is None
+                                                 else frame['T_base_from_optical'].tolist())}).freeze()
         return CapturedObservation(episode_id=self.episode_id, state_version=self.state_version,
                                    captured_at=float(self.capture_count),
                                    state=self.read_state().model_dump(),

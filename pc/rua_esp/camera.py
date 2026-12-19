@@ -18,10 +18,12 @@ class TwinCamera:
         self.camera = camera
         self.timeout = timeout
 
-    def capture(self):
+    def capture(self, include_depth=True):
         # 相机名必须进 URL：孪生服务端在缺参数时回退到机器自带的 astra，
-        # 不传就等于静默换了一台相机。
-        query = urllib.parse.urlencode({'camera': self.camera})
+        # 不传就等于静默换了一台相机。近场必须显式关闭整帧深度（depth=0），
+        # 若服务端仍带回深度则直接报错，避免「取回再丢弃」冒充关闭。
+        query = urllib.parse.urlencode({'camera': self.camera,
+                                        'depth': 1 if include_depth else 0})
         with urllib.request.urlopen('%s/capture?%s' % (self.base_url, query),
                                     timeout=self.timeout) as reply:
             payload = reply.read()
@@ -29,8 +31,18 @@ class TwinCamera:
             if str(data['camera']) != self.camera:
                 raise RuntimeError('孪生返回的相机是 %s，请求的是 %s'
                                    % (str(data['camera']), self.camera))
-            return dict(rgb=data['rgb'], depth_m=data['depth_m'], intrinsic_K=data['K'],
+            if not include_depth and 'depth_m' in data:
+                raise RuntimeError('请求关闭整帧深度，孪生仍返回了 depth_m')
+            return dict(rgb=data['rgb'],
+                        depth_m=data['depth_m'] if 'depth_m' in data else None,
+                        intrinsic_K=data['K'],
                         T_world_from_optical=data['T_world_from_optical'],
+                        T_base_from_optical=(data['T_base_from_optical']
+                                             if 'T_base_from_optical' in data else None),
+                        captured_at=(float(data['captured_at'])
+                                     if 'captured_at' in data else None),
+                        depth_rendered=(bool(data['depth_rendered'])
+                                        if 'depth_rendered' in data else ('depth_m' in data)),
                         calibration_id=str(data['calibration_id']))
 
     def state(self):

@@ -22,12 +22,13 @@
 | 路线 | 用途 | 权威文档 | 状态 |
 |---|---|---|---|
 | RViz2 + ROS 2 观测线 | 产品运行时的三维观测：真实遥测/定位驱动模型显示 | `GOOSE_ARCHITECTURE.md` 第 5.1 节、`DIGITAL_TWIN_NEXT_STEPS.md` | 正式路线，2026-11-29 定调「只用 ROS 2 官方栈、观测端固定在 PC」 |
-| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 9/9（2026-12-12，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 15/15（F 组判到位后稳态误差，瞬态滞后记 DIAG）。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Fusion 导出器嵌套件相机位姿已修复（`fusion360-urdf-ros2` 的 `af4a8c4`，`world_matrix()` 用 `transform2`），正式路径 xacro 中 Astra link 在 base 上方 10.9 cm；**Astra 相机挂在 `joint_6`（相机云台俯仰）下面**，随 J6 俯仰（URDF 限位 −28°…0°），不随 J1–J5；两个场景的相机安装位仍为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
+| MuJoCo 物理仿真线 | 整机移动操作、机械设计验证、工具开发和 RUA 评测，独立启动并隔离数据源 | `GOOSE_ARCHITECTURE.md` 第 5.2 节、`pc/twin/` | 仿真源码已入库（`3d9a6fb`）；任务 T 整机移动仿真验收 10/10（含 T0s 静止对照，2026-12-19，`pc/twin/verify_twin_mobility.py`）；`verify_twin.py` 15/15（F 组判到位后稳态误差，瞬态滞后记 DIAG）。仿真臂限位按 URDF 收紧（J2≥−45°、J5≤+15°、J6 锁 0°），固件默认值更宽松且 J6 符号相反，真机固件未改。Fusion 导出器嵌套件相机位姿已修复（`fusion360-urdf-ros2` 的 `af4a8c4`，`world_matrix()` 用 `transform2`），正式路径 xacro 中 Astra link 在 base 上方 10.9 cm；**Astra 相机挂在 `joint_6`（相机云台俯仰）下面**，随 J6 俯仰（URDF 限位 −28°…0°），不随 J1–J5；两个场景的相机安装位仍为 assumed 假设、非手眼标定。实机对照仍按第 5.2 节第 4 步执行 |
 | 孪生建模债（已知未修） | `joint_1`（电机齿轮）与 `joint_1_slave`（中心轴，真正带动整臂）各挂一个位置伺服、二者之间无 gear/equality 约束，齿轮网格接触互相顶 → 瞬态滞后约 49°、2.4 s 才到位；`joint_5_slave` 同理。理想做法：为 mimic 生成 equality 约束并排除齿轮对碰撞。 | `pc/twin/verify_twin.py` 的 F3 DIAG 实测、`pc/twin/mjcf.py` 的 `_actuator_lines` |
 
 ### 移动操作与工具契约
 
 - **远近场感知。** 远场使用有效 RGB-D 建图、定位目标和规划停靠。近场抓取的实时视觉输入只有 RGB，仿真与实机都须在关闭整帧实时深度的条件下验收。允许使用进入近场前的带时间和坐标系的观测、已核验的标定与运动学。历史点、几何估计与当帧实测分开标注。出处为项目主人确认的抓取条件及技术路线，传感器实测边界见 `ASTRA_CAMERA.md` 第三节，候选方法与验收见 `GOOSE_ARCHITECTURE.md` 第 5.4 节。
+- **只读观测（look / locate）。** 孪生与回放共用 `pc/rua_esp/observation.py` 的 `ObservationUnit`：`look(rgb|rgbd)` 绑定证据帧，点选/框选 `locate` 只在当帧 RGB-D 下发布可见表面代表点；近场 `rgb` 经孪生 `/capture?depth=0` 关闭整帧深度渲染，只回二维及原因；标定不匹配、深度洞、多簇歧义、过期帧（预算 300 ms）与未核验外参均有显式拒绝或扣留原因，禁止填零点。验收见 `pc/rua_esp/verify_observation.py`（孪生 + 回放 20/20）；实机误差表与安装外参未测。出处 `GOOSE_ARCHITECTURE.md` 第 6、8.1 节。
 - **仿真静止条件。** `pc/twin/scene_mobility.json` 的相机静止对照已通过：`verify_twin_mobility.py` 的 T0s 在底盘零指令 2.5 s 下车身位移 <1e-3 m、光心位移 <1e-3 m、静止靶标像素 <1 px。根因是场景把 `table` 移出行程后未留支撑面、底盘悬空 0.62 m，且控制器每子步覆写 freejoint 垂直速度 qvel_z=0，把重力积分成持续下沉。修复为补 z=0 履带支撑面 + 控制器只写平面 (x,y,yaw)、垂直交给重力与接触；T0s 在复原旧配置时必然失败（判定性检查）。出处 `pc/twin/twin.py:_write_chassis`、`pc/twin/scene_mobility.json:platforms`、`pc/twin/verify_twin_mobility.py:T0s`，过程见 `.workbuddy/memory/2026-12-19.md`。
 - **底盘必须可移动。** 整机模型、默认场景和任务验收均须保留上文规定的底盘自由度。允许停车操作，禁止把底盘固连世界或把所有目标预放在臂展内来代替移动操作。出处为项目主人明确否决固定底盘的决定及上文物理契约。
 - **共用工具。** 同一策略、提示、工具及其感知、规划、任务核验逻辑适用于两端。后端负责接入各自的传感器、执行器和标定配置。仿真真值仅供独立评测，禁止向策略或工具提供实机无法获得的信息。出处为项目主人确认的仿真与实机共用方案。
