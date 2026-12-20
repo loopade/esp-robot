@@ -105,10 +105,12 @@ def main():
     print('model: %d link / %d joint / %d body / %d qpos'
           % (len(rig.twin.builder.robot['links']), len(rig.twin.builder.robot['joints']),
              rig.twin.model.nbody, rig.twin.model.nq))
-    results.append(check('T0', len(rig.twin.builder.robot['links']) == 24
-                         and len(rig.twin.builder.robot['joints']) == 23
+    # 2026-12-20 重新导出后新增 camera_optical_frame 纯坐标系 link（无质量、fixed joint）。
+    # 它是光学系 TF 帧，不参与动力学；link/joint 计数由 24/23 变为 25/24。
+    results.append(check('T0', len(rig.twin.builder.robot['links']) == 25
+                         and len(rig.twin.builder.robot['joints']) == 24
                          and rig.twin.base_jid >= 0,
-                         'Fusion 资产 24 link/23 joint，base_link 有 freejoint'))
+                         'Fusion 资产 25 link/24 joint（含 1 个无质量光学系 link），base_link 有 freejoint'))
     if not results[-1]['ok']:
         rig.close()
         return 1

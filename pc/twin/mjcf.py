@@ -69,11 +69,17 @@ def _valid_inertia(inertia, rpy, label):
 
 
 def load_calibration(path=DEFAULT_CALIB):
+    """近场渲染用彩色口内参：实拍参考图来自彩色口，渲染内参必须与之一致。
+
+    旧版读 depth 口（fx=577.90），与彩色实拍（fx=544.30）差 6.17%，同样的
+    三维点投影像素错位。此处只取内参数值；畸变不在 MuJoCo 渲染里模拟，留作
+    独立记录。镜像按标定文件 frame_notes 处理——仿真彩色图不镜像。
+    """
     with open(path, 'r', encoding='utf-8') as handle:
         calib = json.load(handle)
-    depth = calib['depth']
-    return dict(width=depth['width'], height=depth['height'], fx=depth['fx'], fy=depth['fy'],
-                cx=depth['cx'], cy=depth['cy'], calibration_id=calib['calibration_id'])
+    color = calib['color']
+    return dict(width=color['width'], height=color['height'], fx=color['fx'], fy=color['fy'],
+                cx=color['cx'], cy=color['cy'], calibration_id=calib['calibration_id'])
 
 
 class SceneBuilder:
@@ -174,17 +180,24 @@ class SceneBuilder:
     def _body_lines(self, link_name, indent):
         link = self.robot['links'][link_name]
         pad = ' ' * indent
+        out = []
         inertial = link['inertial']
-        values, note = _valid_inertia(inertial['inertia'], inertial['rpy'], link_name)
-        if note:
-            self.notes.append(note)
-        ixx, iyy, izz, ixy, ixz, iyz = values
-        out = ['%s<inertial pos="%s" mass="%.12g" fullinertia="%s"/>'
-               % (pad, _vec(inertial['xyz']), inertial['mass'],
-                  _vec([ixx, iyy, izz, ixy, ixz, iyz], '%.12g'))]
+        # 纯坐标系 link（如 camera_optical_frame）没有惯性也不该有质量；它由
+        # fixed joint 挂在父 link 下，在 MJCF 中是无质量静态 body，不写 inertial。
+        # 不能为了让它通过这里而往 URDF 里塞假质量。
+        if inertial is not None:
+            values, note = _valid_inertia(inertial['inertia'], inertial['rpy'], link_name)
+            if note:
+                self.notes.append(note)
+            ixx, iyy, izz, ixy, ixz, iyz = values
+            out.append('%s<inertial pos="%s" mass="%.12g" fullinertia="%s"/>'
+                       % (pad, _vec(inertial['xyz']), inertial['mass'],
+                          _vec([ixx, iyy, izz, ixy, ixz, iyz], '%.12g')))
         jaw = link_name in self.scene.get('collision', {}).get('jaw_links', [])
         out += self._geom_lines(link, indent, allow_collision=True, jaw=jaw)
-        if link_name == self._mount()['link']:
+        mount = self._mount()
+        cam_link = 'camera_optical_frame' if mount.get('from_optical_frame') else mount['link']
+        if link_name == cam_link:
             out.append(self._camera_line(indent))
         for joint_name in self.robot['children'].get(link_name, []):
             out += self._child_lines(joint_name, self.robot['joints'][joint_name], indent + 2)
@@ -196,7 +209,8 @@ class SceneBuilder:
 
     def _camera_line(self, indent):
         cam = dict(self.scene['camera'])
-        cam.update(self._mount())
+        mount = self._mount()
+        cam.update(mount)
         path = cam['calibration'] if os.path.isabs(cam['calibration']) \
             else os.path.normpath(os.path.join(HERE, cam['calibration']))
         intrinsic = load_calibration(path)
@@ -204,11 +218,34 @@ class SceneBuilder:
         principal = ((intrinsic['width'] / 2 - intrinsic['cx']) * sx / intrinsic['width'],
                      (intrinsic['height'] / 2 - intrinsic['cy']) * sy / intrinsic['height'])
         focal = (intrinsic['fx'] * sx / intrinsic['width'], intrinsic['fy'] * sy / intrinsic['height'])
+
+        if mount.get('from_optical_frame'):
+            # 相机挂在 URDF 的 camera_optical_frame link 下，位姿由关节链正解给出，
+            # 不再读 scene 里的 assumed quat/pos。片内 pos/quat 解释见 _optical_cam_pose()。
+            pos, quat = self._optical_cam_pose()
+        else:
+            pos, quat = cam['pos_m'], cam['quat']
         return ('%s<camera name="%s" pos="%s" quat="%s" sensorsize="%.9g %.9g" resolution="%d %d" '
                 'focal="%.9g %.9g" principal="%.9g %.9g"/>'
-                % (' ' * indent, _escape(cam['name']), _vec(cam['pos_m']),
-                   _vec(cam['quat']), sx, sy, intrinsic['width'], intrinsic['height'],
+                % (' ' * indent, _escape(cam['name']), _vec(pos),
+                   _vec(quat), sx, sy, intrinsic['width'], intrinsic['height'],
                    focal[0], focal[1], principal[0], principal[1]))
+
+    def _optical_cam_pose(self):
+        """返回挂在 camera_optical_frame 下的相机相对该 link 的 pos/quat。
+
+        camera_optical_frame 是 ROS 光学系（+Z 光轴前、+X 右、+Y 下），而 MuJoCo
+        相机看向自身 -Z、+Y 为上。要使两者对齐，相机需在光系里绕 X 轴翻 180°：
+        翻后相机 -Z 指向光系 +Z（前），相机 +Y 指向光系 -Y（上），+X 不变（右）。
+        此处用的是已建好的光学系定义，不是 assumed 机位；光心相对该系的精确偏移
+        是待标定量，未标定时保持 0，不编造数值。
+        """
+        frame = 'camera_optical_frame'
+        if frame not in self.robot['links']:
+            raise ValueError('URDF 缺少 %s，from_optical_frame 机位无法生成；请先重新导出 xacro'
+                             % frame)
+        # 绕 X 轴 π 的 MuJoCo wxyz 四元数 = (0, 1, 0, 0)
+        return [0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]
 
     def _child_lines(self, joint_name, joint, indent):
         pad = ' ' * indent

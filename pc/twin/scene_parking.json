@@ -99,19 +99,9 @@
     "source": "按 xacro 的 Astra 连杆坐标系设置的对照位。连杆坐标系到光学系的变换未核验。"
    },
    "goose": {
-    "link": "base_link",
-    "pos_m": [
-     -0.0001,
-     0.0564,
-     0.1093
-    ],
-    "quat": [
-     0.5333686250000583,
-     0.4722435215150731,
-     -0.4652158991529581,
-     -0.5254313784195749
-    ],
-    "source": "assumed：借用 xacro 在 J6 零位的 Astra 连杆原点，朝向为假设。挂在 base_link，不随 J6。适用范围见 FACTS.md「车载视觉基准」。"
+    "link": "camera_optical_frame",
+    "from_optical_frame": true,
+    "source": "相机挂在 URDF 的 camera_optical_frame link 下，位姿由关节链正解给出、随 J6；不再用 assumed quat/pos。光心相对该系的精确偏移为待标定量，未标定时保持 0。内参读彩色口。"
    }
   }
  },
