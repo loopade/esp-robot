@@ -16,7 +16,15 @@ episode 生命周期——那些由框架负责。
 事实出处：技术路线与「复用框架」见 `FACTS.md`「技术路线」；固件协议与停止语义见
 `STOP_BEHAVIOR.md`；孪生见 `pc/twin/README.md`。
 
-## 一条命令
+## 模型只读回放（任务 I）
+
+按 `GOOSE_ARCHITECTURE.md` 第 5.2 节做首轮对照。以下是已有接口和判读方法，抓取演示不参与回放。
+
+1. 已有观测会话可用 `observation.py` 的 `ReplayFrameSource` 读取，近场使用 `depth_enabled=False` 和 `look('rgb')`。单张照片可单独核对指认，缺少工具回执时不得记为工具调用成功。
+2. 同帧比较 `locate(text=原话)` 与模型自行选择的 `locate(point=...)` 或 `locate(box=...)`。按原图核对选中的实例、歧义和缺失目标，分别记录模型选择与工具返回。`2d_only` 仍可核对指认，不能据此下发动作。
+3. 从模型调用记录核对收到新证据后的决定。`scripted_agent.py` 的固定策略不能代替模型。`evaluate_r.py:judge` 对三维定位成功要求真值、观测点和容差，二维指认另按图证逐例复核，开发样本不写入正式留出集 `eval_set.json`。
+
+## 一条命令运行固定策略抓取演示
 
 ```bash
 cd pc/rua_esp
