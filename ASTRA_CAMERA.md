@@ -49,6 +49,8 @@
 
 **采集工具**（`tools/astra/`，口径以此为准）：`camera.py`（开设备+两处 patch+读标定+`depth_to_xyz` 反投，默认去畸变）、`capture.py`（存 npz，落盘前把镜像深度翻转，`depth_in_color_frame=true`）、`spacing_check.py`（双凸台当前口径）、`measure_table.py`（逐帧剔除坏帧汇总）、`align_check.py`（D2C 与彩色内参）、`fov_scan.py`、`fixture/make_target.py`。`size_check.py`（A4）降为历史对照，不进误差表。
 
+**相机外参标定工具**：`tools/astra/extrinsic_calib.py`，求彩色口真实光心/光轴相对 URDF `camera_optical_frame` 的刚体变换（J6 指令角按项目主人 2026-12-20 确认视作实测）。输入 manifest 可按 `board` 字段分多个平放摆位、`split=holdout` 留出仰角只报残差；`--board-mode free` 下相机外参只有 4/6 DOF 可辨识（绕/沿相机 X 轴方向与板位姿不可分），`flat`（板平放、法向=base +Z）下 5/6 DOF 可辨识（仅沿相机 X 轴平移不可辨）；J6 整体零位偏移落在不可辨识方向里，无法由图像发现。多摆位可改善平移弱方向（合成 3 摆位）。6mm 对角桥会拉偏默认 5x5 `cornerSubPix`，脚本用 11x11 窗口，合成偏差回落到约 0.4 px。合成闭环 `--self-test` 6/6（含板倾斜却按 flat 解必失败、误用深度口内参时解出的外参明显偏离真值）。实测外参尚未采集，真实光心/光轴仍未标定。出处：`tools/astra/extrinsic_calib.py`、`.workbuddy/memory/2026-12-20.md`。
+
 两个必须遵守的坑：
 1. **SDK 畸变是 8 元组** `[k1,k2,k3,k4,k5,k6,p1,p2]`，OpenCV 收 `[k1,k2,p1,p2,k3]`；直接塞原顺序会把 k3 当 p1、把畸变改坏。转换统一走 `camera.py:opencv_distortion()`。
 2. **patch 是进程级的**，同一进程只能服务一种 PID；同时插 0401 与 060F 时跨 PID 复用会拿到错路径，`camera.py` 直接报错。
