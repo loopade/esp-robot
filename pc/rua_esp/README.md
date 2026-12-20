@@ -127,7 +127,7 @@ python pc/rua_esp/verify_observation.py             # 21/21（孪生 + 回放；
 python pc/rua_esp/verify_observation_regression.py  # 16/16（新反例与脚本安全；内含原验收复跑 21/21）
 python pc/rua_esp/verify_observation_framework.py   # 8/8（真实框架服务 → 孪生 HTTP，需已安装 uni-robot-agent 0.2.x）
 python pc/rua_esp/verify_adapter.py                 # 9/9（需孪生在跑，8899）
-python pc/twin/verify_twin.py                       # 15 项；当前 14/15（E1 见 pc/twin/README）
+python pc/twin/verify_twin.py                       # 15 项；2026-12-20 15/15
 python pc/twin/verify_twin_mobility.py              # 10 项；当前 9/10（T0s 1.00 px 边界）
 ```
 

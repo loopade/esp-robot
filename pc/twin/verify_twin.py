@@ -5,7 +5,7 @@
   B 时序：45° 台阶的墙钟时长与固件轨迹公式一致；
   C 几何：孪生各 link 位姿 = ik_solver 的 FK（同一份 URDF）；
   D 相机：已知三维点投影 → 取渲染深度 → 反投影，回到原点的误差；
-  E 视野：可达壳与相机视锥是否有交集（决定视觉能否监督抓取）；
+  E 视野：物体真实顶面中心与各物体抓取姿态下的夹爪是否被相机看见；
   F 执行：到位后的稳态跟踪误差（渲染位姿能否代表指令位姿），瞬态滞后单独记为 DIAG。
 """
 from __future__ import annotations
@@ -18,15 +18,20 @@ import socket
 import sys
 import time
 
+import mujoco
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, '..', 'rua_esp'))
 
 import wire                                       # noqa: E402
+import trajectory as traj                         # noqa: E402
 from plant import (ArmPlant, BASE_MAX_STEP_DEG, BASE_MAX_VELOCITY_DEG_S,
                    CONTROL_PERIOD_S)              # noqa: E402
 from twin import Twin                             # noqa: E402
+
+GRIPPER_MIN_PIXELS = 300          # 约 0.1% 画面；夹爪至少露出这么多像素才算该相机看得见
 
 IK_PATH = os.path.join(HERE, '..', 'rua_esp', 'ik_solver.py')
 _spec = importlib.util.spec_from_file_location('esp_ik', IK_PATH)
@@ -188,49 +193,99 @@ def _visible_count(capture, points, tolerance=0.02):
     return sum(1 for error in reproject_error(capture, points) if error < tolerance)
 
 
+def _top_centers(twin):
+    """物体顶面中心：刚体位置 + 该形状的半高（方块 half_extent[2]，圆柱半高 half_extent[1]）。
+
+    不能用固定 +2 cm：那只对 40 mm 立方是顶面，对 90 mm 高的杯落在圆柱内部，
+    深度反投影会命中杯壁而不是目标点。
+    """
+    poses = twin.object_poses()
+    centers = []
+    for entry in twin.scene.get('objects', []):
+        if entry['name'] not in poses:
+            continue
+        half = entry['half_extent']
+        z_half = float(half[1] if entry.get('shape') == 'cylinder' else half[2])
+        centers.append(np.asarray(poses[entry['name']], dtype=float) + np.array([0.0, 0.0, z_half]))
+    return centers
+
+
+def _gripper_pixels(twin, camera, gripper_bodies):
+    """该相机渲染画面中夹爪（body 名以「夹爪」开头的 link）占据的像素数。
+
+    夹爪工具原点/夹持点是几何内部或空腔里的数学点，不落在任何渲染表面上，
+    用深度反投影判定「看见夹爪」永远不成立；这里改用分割渲染直接数夹爪像素。
+    """
+    width, height = twin.calib['width'], twin.calib['height']
+    renderer = mujoco.Renderer(twin.model, height, width)
+    try:
+        renderer.enable_segmentation_rendering()
+        renderer.update_scene(twin.data, camera=camera, scene_option=twin._option)
+        segment = renderer.render()
+    finally:
+        renderer.close()
+    ids, kinds = segment[..., 0], segment[..., 1]
+    geom = kinds == mujoco.mjtObj.mjOBJ_GEOM
+    bodies = np.full(ids.shape, -1, dtype=np.int32)
+    bodies[geom] = twin.model.geom_bodyid[ids[geom]]
+    return int(np.isin(bodies, gripper_bodies).sum())
+
+
 def test_field_of_view(twin):
     """E：相机能不能看见「要抓的东西」和「抓取点位」。
 
     只测可达空间整体没有意义（机械臂自己就会挡住大半），这里直接测两件要紧的事：
-    ① 三个物体各取顶面中心，是否被相机看到；
-    ② 抓取姿态下夹爪所在的位置，是否被相机看到。
-    机器人自带相机在当前 CAD 安装位/未标外参下在这一项失败，那是仿真安装结论，不是硬件结论。
+    ① 各物体真实顶面中心，是否被相机看到；
+    ② 按 trajectory.tool_point 的真实夹持点换算把臂摆到每个物体的抓取姿态
+       （夹持点=物体中心，张口 JAW_PRE）后，夹爪是否在该相机画面里可见
+       （分割渲染夹爪像素 ≥ GRIPPER_MIN_PIXELS）。
+    每台相机可见率 = 0.5×物体可见比例 + 0.5×抓取姿态中夹爪可见比例；
+    机器人自带相机的可见率单独记 DIAG，那是仿真安装结论，不是硬件结论。
     """
     twin.reset()
-    objects = [np.asarray(position) + np.array([0.0, 0.0, 0.02])
-               for position in twin.object_poses().values()]
+    objects = _top_centers(twin)
     cameras = ['astra'] + [fixture['name'] for fixture in twin.scene.get('fixture_cameras', [])]
     # 静止姿态：物体可见性
-    ratios = {}
+    object_visible = {}
     for camera in cameras:
-        ratios[camera] = _visible_count(twin.capture(camera), objects) / max(len(objects), 1)
-    # 抓取姿态：夹爪位置可见性（用红块上方 6 cm 的目标点反解）
-    grasp_points = []
-    for roll in (-0.6, 0.0, 0.6):
+        object_visible[camera] = _visible_count(twin.capture(camera), objects)
+    # 抓取姿态：从当前场景物体位置解出夹持点姿态，再数各相机里夹爪可见像素
+    grasp_poses = []
+    for pose in twin.object_poses().values():
         try:
-            solution = ik.solve_pose([0.21, -0.04, 0.06], roll=roll)
+            grasp_poses.append(traj.tool_point(tuple(float(v) for v in pose), traj.JAW_PRE))
         except ValueError:
-            continue
+            pass          # 不可达物体不计入夹爪覆盖，也不制造假通过
+    gripper_bodies = np.array([twin.model.body(i).id for i in range(twin.model.nbody)
+                               if twin.model.body(i).name.startswith('夹爪')], dtype=np.int32)
+    gripper_visible = {camera: 0 for camera in cameras}
+    for pose in grasp_poses:
         twin.reset()
         twin.plant.enable()
-        twin.plant.current_deg = [np.degrees(solution['joint_%d' % i]) for i in range(1, 7)]
+        twin.plant.current_deg = [pose['joint_%d' % i] for i in range(1, 7)]
         twin.plant.target_deg = list(twin.plant.current_deg)
         twin.plant.plan = None
         twin.advance(0.05)
-        grasp_points.append(np.asarray(ik.fk(solution)[ik.TOOL][1], dtype=float))
-    if grasp_points:
         for camera in cameras:
-            capture = twin.capture(camera)
-            ratios[camera] = 0.5 * ratios[camera] + 0.5 * (
-                _visible_count(capture, grasp_points) / len(grasp_points))
-    detail = '；'.join('%s 看见物体/夹爪 %.0f%%' % (name, value * 100) for name, value in ratios.items())
+            if _gripper_pixels(twin, camera, gripper_bodies) >= GRIPPER_MIN_PIXELS:
+                gripper_visible[camera] += 1
+    ratios = {}
+    for camera in cameras:
+        ratios[camera] = (0.5 * object_visible[camera] / max(len(objects), 1)
+                          + 0.5 * gripper_visible[camera] / max(len(grasp_poses), 1))
+    detail = '；'.join(
+        '%s 物体 %d/%d 夹爪 %d/%d (%.0f%%)'
+        % (name, object_visible[name], len(objects), gripper_visible[name], len(grasp_poses),
+           ratios[name] * 100)
+        for name in cameras)
     best = max(ratios.values()) if ratios else 0.0
-    results = [check('E1', best > 0.5, '至少一台相机覆盖物体与抓取点：' + detail)]
-    if 'astra' in ratios and ratios['astra'] <= 0.5:
+    results = [check('E1', best > 0.5, '至少一台相机覆盖物体与抓取位置：' + detail)]
+    if 'astra' in ratios:
         results.append(check('E2', True,
                              '机器人自带相机（%s 安装位）可见率 %.0f%%——这是仿真安装结论，不是硬件结论'
                              % (twin.scene['camera']['active'], ratios['astra'] * 100), diag=True))
-    return results, dict(visibility=ratios)
+    return results, dict(visibility=ratios, object_visible=object_visible,
+                         gripper_visible=gripper_visible, grasp_poses=len(grasp_poses))
 
 
 def test_tracking(twin):
