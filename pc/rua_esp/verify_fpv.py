@@ -61,7 +61,12 @@ def compare(twin, renderer, frames, output, photos):
     jaws = [twin.model.body(name).id for name in twin.scene['collision']['jaw_links']]
     if len(set(jaws)) != 2 or len(jaws) != 2:
         raise ValueError('双颚模型缺失')
-    results, missing, centers = {}, [], {}
+    results, missing, centers, real = {}, [], {}, {}
+    for f in frames:
+        tips = np.asarray(f['tips_px'], dtype=float)
+        if tips.shape != (2, 2):
+            raise ValueError('参考帧缺颚尖坐标：%s' % f['tag'])
+        real[f['tag']] = tips
     for f in frames:
         tag = f['tag']
         twin.plant.mirror_to(f['q_deg'])
@@ -78,17 +83,20 @@ def compare(twin, renderer, frames, output, photos):
         if digest(data) != f['sha256']:
             missing.append(path.name)
             continue
-        real = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if real is None or real.shape != rgb.shape:
+        photo = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if photo is None or photo.shape != rgb.shape:
             missing.append(path.name)
             continue
-        save(output / (tag + '.png'), np.hstack((real[:, :, ::-1], rgb)))
-    # 实拍的两组端点分别跨越图像中线。只检粗位置与方向，不把掩膜中心当颚尖。
-    direction = (len(centers) == len(TAGS)
-                 and centers['j1_-09'][0] < centers['j1_+00'][0] < centers['j1_+09'][0]
-                 and centers['j1_-09'][0] < 320 < centers['j1_+09'][0]
-                 and centers['ex_00'][1] > 240 > centers['ex_01'][1])
-    return results, direction, missing
+        save(output / (tag + '.png'), np.hstack((photo[:, :, ::-1], rgb)))
+    # 判据按第 5.2 节 G0 文字：仿真双颚掩膜重心的顺序与实拍一致；实拍颚尖端点跨过图像中线。
+    # 重心 y 在实拍里也只有 ~117/47 px（夹爪贴在画面上沿），不能拿 240 水平中线去卡重心。
+    order = (len(centers) == len(TAGS)
+             and centers['j1_-09'][0] < centers['j1_+00'][0] < centers['j1_+09'][0]
+             and centers['ex_00'][1] > centers['ex_01'][1])
+    j1_x = np.concatenate([real[t][:, 0] for t in TAGS[:3]])
+    ex_y = np.concatenate([real[t][:, 1] for t in TAGS[3:]])
+    endpoints = bool(j1_x.min() < 320 < j1_x.max() and ex_y.min() < 240 < ex_y.max())
+    return results, dict(order=order, endpoints=endpoints), missing
 
 
 def check(scene, photos=PHOTOS, root=OUTPUT):
@@ -106,7 +114,7 @@ def check(scene, photos=PHOTOS, root=OUTPUT):
         with mujoco.Renderer(twin.model, 480, 640) as renderer:
             renderer.enable_segmentation_rendering()
             target = target_check(twin, renderer)
-            poses, direction, missing = compare(twin, renderer, frames, output, photos)
+            poses, checks, missing = compare(twin, renderer, frames, output, photos)
         reasons = []
         if camera['active'] != 'goose':
             reasons.append('unexpected_mount')
@@ -114,14 +122,18 @@ def check(scene, photos=PHOTOS, root=OUTPUT):
             reasons.append('initial_target_center_occluded_or_absent')
         if not all(all(p['jaw_px']) for p in poses.values()):
             reasons.append('missing_jaw_in_replay')
-        elif not direction:
+        elif not checks['order']:
             reasons.append('motion_or_position_mismatch')
+        if not checks['endpoints']:
+            reasons.append('reference_tips_not_crossing_midline')
         status = 'failed' if reasons else 'unverified' if missing else 'screened'
         report = dict(scope='fpv_screen_only', status=status, reasons=reasons,
                       missing_or_changed=missing, scene=scene.name, mount=camera['active'],
                       scene_sha256=digest(scene.read_bytes()), reference_sha256=digest(reference),
                       mjcf_sha256=digest(twin.xml.encode()), render_intrinsics=twin.calib,
-                      target=target, poses=poses, motion_order_matches=direction)
+                      target=target, poses=poses,
+                      motion_order_matches=checks['order'],
+                      endpoints_cross_midline=checks['endpoints'])
         (output / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         print('G0', scene.name, status, reasons, missing, output, flush=True)
         return status
