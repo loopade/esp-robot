@@ -17,6 +17,7 @@ target/
 pc/arm_stack/ros2_ws/src/arm_description/
 
 # Local runtime/configuration files
+.env.local
 **/servo_driver.yaml
 **/servo_driver_esp32.yaml
 *.log
