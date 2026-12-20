@@ -117,9 +117,16 @@ def detect_corners(gray: np.ndarray):
         g, (INNER, INNER), cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE)
     if not ok or corners is None:
         return None
-    return cv2.cornerSubPix(
+    pts = cv2.cornerSubPix(
         gray, corners.reshape(-1, 1, 2).astype(np.float32), (11, 11), (-1, -1),
         (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.001)).reshape(-1, 2)
+    # 4x4 棋盘 D4 对称，findChessboardCorners 的行列起点/方向不稳定（实拍同一摆位
+    # 0° 返回行序、-5°~-15° 返回列序）。按图像行（v 聚类）再从左上到右下排序，
+    # 使同一摆位各帧的 9 个角点对应同一组板坐标；要求棋盘在图像里大致横平竖直
+    # （倾角 < 约 15°），本项目立放/平放采集均满足。
+    rows = pts[np.argsort(pts[:, 1])].reshape(3, 3, 2)
+    rows = rows[np.arange(3)[:, None], np.argsort(rows[:, :, 0], axis=1)]
+    return rows.reshape(-1, 2)
 
 
 # ----------------------------------------------------------------- 残差与求解
