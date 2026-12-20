@@ -252,13 +252,18 @@ def run(port=None, out_dir=None):
                      err_mm <= POINT_TOLERANCE_M * 1000.0,
                      {'error_mm': round(err_mm, 3), 'truth': truth.round(5).tolist()})
         # 判定性：若把物体中心或错误内参当真值，误差必须超过容差，证明阈值有区分力。
+        # 孪生渲染用彩色口内参；深度口内参（fx 577.9 vs 544.3）作为「错口径」对照。
         center_err_mm = float(np.linalg.norm(
             np.asarray(rec['point_base']['xyz']) - center) * 1000.0)
-        color_k = obs.load_calibration_profiles()['profiles']['astra_color']['K']
+        with open(obs.DEFAULT_CALIBRATION, 'r', encoding='utf-8') as handle:
+            depth_section = json.load(handle)['depth']
+        wrong_k = np.array([[depth_section['fx'], 0.0, depth_section['cx']],
+                            [0.0, depth_section['fy'], depth_section['cy']],
+                            [0.0, 0.0, 1.0]], dtype=np.float64)
         T0 = frame.T_base_from_optical
         u, v = rec['point_optical']['pixel_uv']
-        dir_c = T0[:3, :3] @ np.array([(u - color_k[0, 2]) / color_k[0, 0],
-                                       (v - color_k[1, 2]) / color_k[1, 1], 1.0])
+        dir_c = T0[:3, :3] @ np.array([(u - wrong_k[0, 2]) / wrong_k[0, 0],
+                                       (v - wrong_k[1, 2]) / wrong_k[1, 1], 1.0])
         dir_c /= np.linalg.norm(dir_c)
         o = T0[:3, 3]
         tmin = -np.inf
@@ -268,13 +273,13 @@ def run(port=None, out_dir=None):
             t1 = ((center[axis] - 0.03) - o[axis]) / dir_c[axis]
             t2 = ((center[axis] + 0.03) - o[axis]) / dir_c[axis]
             tmin = max(tmin, min(t1, t2))
-        color_k_err_mm = float(np.linalg.norm(
+        wrong_k_err_mm = float(np.linalg.norm(
             np.asarray(rec['point_base']['xyz']) - (o + tmin * dir_c)) * 1000.0)
         report.check('falsification_tolerance_discriminates',
                      center_err_mm > POINT_TOLERANCE_M * 1000.0
-                     and color_k_err_mm > POINT_TOLERANCE_M * 1000.0,
+                     and wrong_k_err_mm > POINT_TOLERANCE_M * 1000.0,
                      {'center_error_mm': round(center_err_mm, 3),
-                      'wrong_color_K_error_mm': round(color_k_err_mm, 3)})
+                      'wrong_depth_K_error_mm': round(wrong_k_err_mm, 3)})
 
         # ---- 2. 录制 → 只读回放：同一帧同一目标结果一致 ----
         session = work / 'recorded_session'
@@ -385,12 +390,12 @@ def run(port=None, out_dir=None):
                      and 'calibration_id_mismatch' in (r_bad_id['calibration']['reason'] or ''),
                      {'reason': r_bad_id['reject_reason'],
                       'detail': r_bad_id['calibration']['reason']})
-        # 4b 标定内参不匹配（id 不变，把彩色内参塞进 twin_render 模式）
+        # 4b 标定内参不匹配（id 不变，把深度口内参塞进 twin_render 模式）
         bad_k = _clone_session(str(session), str(work / 'session_bad_calib_k'))
-        color_k_list = color_k.tolist()
+        wrong_k_list = wrong_k.tolist()
 
         def _set_k(m):
-            m['frames'][0]['intrinsic_K'] = color_k_list
+            m['frames'][0]['intrinsic_K'] = wrong_k_list
         _edit_manifest(bad_k, _set_k)
         _, _, r_bad_k = _far_locate(bad_k, point=PIXEL, target_id=TARGET)
         report.check('reject_calibration_intrinsics_mismatch',

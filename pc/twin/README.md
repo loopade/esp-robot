@@ -4,7 +4,7 @@
 
 ## 场景
 
-- `scene.json`：抓取验收场景（桌面、支撑台、红/蓝块和杯子、外部工位相机 `fixture`），供 `verify_twin.py` 使用。Astra 用 `base_link` 上方 0.45 m、朝物体俯视的**假设安装位**（`camera.mounts.cad.source` 有出处）：导出器修复后 CAD 真值相机在 base 上方 10.9 cm、镜头朝下，比支撑台上的物体还低，看不到它们，故仍保留 assumed 俯视位。不是手眼标定。
+- `scene.json`：抓取验收场景（桌面、支撑台、红/蓝块和杯子、外部工位相机 `fixture`），供 `verify_twin.py` 使用。Astra 用 `base_link` 上方 0.45 m、朝物体俯视的**假设安装位**（`camera.mounts.cad.source` 有出处）：导出器修复后 CAD 真值相机在 base 上方 10.9 cm、镜头朝下，比支撑台上的物体还低，看不到它们，故仍保留 assumed 俯视位。不是手眼标定。`physics.timestep=0.0005`（2026-12-20）：0.002 s 时 J5 双伺服在 implicitfast 下数值颤振、力矩饱和，`verify_twin` F1/F2 失败（joint_5 误差可达 12°）；1 ms 仍残留 2–4°，0.5 ms 收敛。
 - `scene_mobility.json`：任务 T 的整机移动场景。从 `scene.json` 派生，台面移出底盘行程、去掉外部俯视相机，靶标 `landmark_red` 是**世界静止仿真物**。此场景的 Astra 显式固定在原先经 T4 验证的 assumed 车载位姿（挂 `base_link` 世界坐标），不再跟随 CAD 相机 link——导出器修复把该 link 从 base 下方移到上方，跟随会使靶标出视场。不声称是真实手眼外参。带 `track_support` 支撑面（顶面 z=0，与 CAD base_link 底面齐平）：台面移走后底盘曾悬空 0.62 m，静止时相机持续下沉；控制器 `twin.py:_write_chassis` 只写平面 (x,y,yaw)、垂直交给重力与接触，配合支撑面消除漂移。
 - `scene_goose.json` 供 `pc/rua_esp/grasp_demo.py` 演示立式块抓取。鹅头机位与实拍的差异见 `FACTS.md`「车载视觉基准」。
 - `scene_parking.json`：任务 Q + P + T 的可达性与停靠重测场景。从 `scene_goose.json` 派生，保留同一桌面与 `camera_optical_frame` 鹅头机位（外参读 `pc/calibration/rgb_optical_extrinsic.json`，status=approximate，非 G0 独立证据），目标块移到世界 `[0.50, 0.06, 0.08]` 并着红色供确定性点选：仅局部可见， x=0.50 m 超出臂展 0.269 m，底盘直行靠近后进入标称抓取工位附近。由 `pc/rua_esp/verify_reachability.py` 使用；物体位置是仿真安排，不是实物标定。
@@ -17,16 +17,22 @@
 ## 验收
 
 ```bash
-python pc/twin/verify_twin.py             # 15 项（含 2 条 DIAG 硬件诊断）
-python pc/twin/verify_twin_mobility.py    # 任务 T 的 10 项（含 T0s 静止对照）
+python pc/twin/verify_twin.py             # 15 项（含 2 条 DIAG 硬件诊断）；当前 14/15，E1 失败见下
+python pc/twin/verify_twin_mobility.py    # 任务 T 的 10 项（含 T0s 静止对照）；当前 9/10（T0s 1.00 px 边界）
 ```
 
 报告写到 `pc/twin/.build/`（gitignored）。验收脚本自己绑定临时 UDP 端口，不需要先启动服务。
 
 `F` 组判的是**到位后**的稳态跟踪误差（渲染位姿能否代表指令位姿）：F1 各关节 ≤1°（夹爪 5°）、
-F2 稳态在 6 s 内建立。瞬态最大滞后记为 DIAG、不计入合格——实测 joint_1 可达 49°，
-根因是 joint_1 与 joint_1_slave 各挂一个位置伺服而二者之间没有 gear/equality 约束，
-齿轮网格接触互相顶；这是已知建模债，不是验收口径问题。
+F2 稳态在 6 s 内建立。瞬态最大滞后记为 DIAG、不计入合格——根因是 joint_1 与 joint_1_slave
+各挂一个位置伺服而二者之间没有 gear/equality 约束，齿轮网格接触互相顶（joint_5_slave 同理），
+是已知建模债，不是验收口径问题。2026-12-20 换 0.5 ms 步长后实测 F1 各关节 ≤0.03°、
+F2 稳态 5.1 s、F3 瞬态 2.8°。
+
+`E1` 当前失败（2026-12-20）：修正 `joint_1_slave` mimic −0.75 后 IK 可解 `[0.21,-0.04,0.06]`
+三个 roll 抓取姿态，而本场景物体在 0.28 m 高支撑台上、astra 为 assumed 高位 `cad` 机位，
+抓取点投影出画（v≈656>480）；外部 `fixture` 看到该点但被夹爪/自身遮挡（重投影误差 31 mm）。
+原 E1 因抓取点无解只统计物体可见率（fixture 2/3 通过）。场景或 E1 判据是否调整待项目主人决定。
 
 ## 启动孪生服务
 
@@ -37,7 +43,7 @@ python pc/twin/server.py --scene pc/twin/scene_mobility.json --view-port 8899
 - 臂指令：UDP `127.0.0.1:8888`，紧凑 JSON，见 `wire.py`；需要 `enable` 后发 `joint_goal`，约 100 ms 续发。
 - 底盘指令：UDP `127.0.0.1:4210` 或组播 `239.255.42.99:4210`，11 字节 `AUT1` 包；序号递增、左右 ±1000、armed 位。300 ms 无有效包即停车，语义与 `chassis/src/main.rs` 一致。
 - `--disable-chassis` 保留收包但屏蔽执行，用于任务 T 的反证。
-- 观测：`http://127.0.0.1:8899/`（实时画面 + 状态面板，可切换总览 / Astra 视角）、`/state`（含 `chassis`、`base_pose`、臂遥测、物体位姿）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览 MJPEG）、`/stream_astra.mjpg`（Astra 机器人视角 MJPEG）。`/capture?camera=astra&depth=0` 不渲染整帧深度，npz 不含 `depth_m`，供近场纯 RGB 契约验收；两种模式都带 `T_base_from_optical`（同一锁内取车身与光心位姿）、`captured_at`、`capture_clock=host_monotonic` 与 `depth_rendered`。`captured_at` 取渲染瞬间的孪生本机单调钟，与 PC 侧观测过期判定同一时基，不是墙钟或帧计数器。
+- 观测：`http://127.0.0.1:8899/`（实时画面 + 状态面板，可切换总览 / Astra 视角）、`/state`（含 `chassis`、`base_pose`、臂遥测、物体位姿）、`/capture?camera=astra`（RGB-D npz）、`/stream.mjpg`（总览 MJPEG）、`/stream_astra.mjpg`（Astra 机器人视角 MJPEG）。`/capture?camera=astra&depth=0` 不渲染整帧深度，npz 不含 `depth_m`，供近场纯 RGB 契约验收；两种模式都带 `T_base_from_optical`（同一锁内取车身与光心位姿）、`captured_at`、`capture_clock=host_monotonic` 与 `depth_rendered`。`captured_at` 取渲染瞬间的孪生本机单调钟，与 PC 侧观测过期判定同一时基，不是墙钟或帧计数器。渲染器首次创建与着色器预热在 `captured_at` 之前完成，不计入 `capture_latency_s`（否则新进程首帧会比 300 ms 过期预算还慢，观测立即过期）。
 - 复位：`GET http://127.0.0.1:8899/reset` 把物理场景恢复到初始状态，用于演示每轮从同一起点开始。复位在孪生主循环线程内执行，符合 MuJoCo 渲染/物理的线程约束。
 
 发送直行示例：

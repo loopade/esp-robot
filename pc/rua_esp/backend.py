@@ -46,8 +46,9 @@ _spec.loader.exec_module(ik)
 ARM = 'arm'
 CAM = 'astra'  # 2026-12-12 修正：改用车载相机，不再用外部上帝视角Fixture冒充机器人视角
 JOINT_NAMES = ['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6']
-# 末端可达包络（m）：由 URDF 真实限位扫 FK 得到，不是调试取样块。超出即无解。
-REACH = dict(x=(-0.269, 0.269), y=(-0.239, 0.269), z=(0.011, 0.412))
+# 末端可达包络（m）：由当前 URDF 真实限位与 J1 mimic −0.75 扫 FK 得到（61 点/轴网格），
+# 不是调试取样块。超出即无解。
+REACH = dict(x=(-0.235, 0.265), y=(-0.246, 0.243), z=(0.016, 0.408))
 
 
 def _round(value, digits=4):

@@ -29,9 +29,9 @@ DEFAULT_MIN_DEG = [-90.0, -45.0, -90.0, -90.0, -90.0, 0.0]
 DEFAULT_MAX_DEG = [90.0, 90.0, 90.0, 90.0, 15.0, 0.0]
 HOME_DEG = [0.0] * JOINT_COUNT
 
-# 机械耦合：URDF 里的从动轴由主动轴按 multiplier 带动，固件不单独下发它们。
+# 固件只下发 6 个主关节；从动轴的倍率来自 URDF <mimic>，由 Twin 从
+# builder.robot['joints'] 读出后传入（单一来源，不在本文件写死传动比）。
 # joint_1_slave 才是真正带动整条臂的轴（齿轮反向），夹爪从动齿轮同样反向。
-MIMIC = {'joint_1_slave': ('joint_1', -1.0, 0.0), 'joint_5_slave': ('joint_5', -1.0, 0.0)}
 
 
 def clamp(value, low, high):
@@ -72,7 +72,8 @@ class MotionPlan:
 class ArmPlant:
     """固件的可观测状态 + 运动推进。不含 IO，不含 NVS。"""
 
-    def __init__(self, startup_deg=None, calibrated=False, min_deg=None, max_deg=None, now_ms=0.0):
+    def __init__(self, startup_deg=None, calibrated=False, min_deg=None, max_deg=None, now_ms=0.0,
+                 mimic=None):
         self.current_deg = list(startup_deg or HOME_DEG)
         self.target_deg = list(self.current_deg)
         self.startup_deg = list(self.current_deg)
@@ -89,6 +90,8 @@ class ArmPlant:
         self.last_goal_ms = None
         self.last_motion_ms = now_ms
         self.auto_save_armed = False
+        # {从动关节: (主动关节, multiplier, offset)}，来自 URDF <mimic>。
+        self.mimic = dict(mimic or {})
 
     # ---- 命令 ----
     def enable(self):
@@ -205,7 +208,7 @@ class ArmPlant:
     def joint_positions(self):
         """展开到 URDF 关节（含从动轴），弧度。孪生渲染与相机用它。"""
         out = {'joint_%d' % (i + 1): v for i, v in enumerate(self.current_deg)}
-        for slave, (master, multiplier, offset) in MIMIC.items():
+        for slave, (master, multiplier, offset) in self.mimic.items():
             out[slave] = multiplier * out[master] + offset
         return out
 

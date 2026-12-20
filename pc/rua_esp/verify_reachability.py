@@ -173,8 +173,9 @@ class TwinCollisionOracle:
         self.data.qpos[base_qa:base_qa + 7] = self.twin.data.qpos[base_qa:base_qa + 7]
         for name in ('joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6'):
             self.data.qpos[self.twin.qpos_adr[name]] = np.radians(float(joints_deg[name]))
-        for name, master in (('joint_1_slave', 'joint_1'), ('joint_5_slave', 'joint_5')):
-            self.data.qpos[self.twin.qpos_adr[name]] = -np.radians(float(joints_deg[master]))
+        for slave, (master, multiplier, offset) in self.twin.plant.mimic.items():
+            self.data.qpos[self.twin.qpos_adr[slave]] = np.radians(
+                float(joints_deg[master]) * multiplier + offset)
         mujoco.mj_forward(self.model, self.data)
         for index in range(self.data.ncon):
             contact = self.data.contact[index]
@@ -393,9 +394,9 @@ def main():
                dev_consistent)))
 
         # Q3: 端点有解但路径中间点无解 → 区分 endpoint_reachable 与 path_unreachable
-        # （0.15 m 高抓取点终点可达，但抬升路径末段超出可达壳；低抓取点 z≤0.13
+        # （0.20 m 高抓取点终点可达，但抬升路径后段超出可达壳；低抓取点 z≤0.15
         #  的接近路径与 trajectory.build 一致，预抓点高度固定 0.300 m。）
-        path_case = rc.plan_grasp([0.24, 0.06, 0.15], collision_check=None)
+        path_case = rc.plan_grasp([0.24, 0.06, 0.20], collision_check=None)
         results.append(check(
             'Q3_path_unreachable_distinct_from_endpoint',
             path_case['status'] == 'path_unreachable'

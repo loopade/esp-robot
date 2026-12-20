@@ -28,7 +28,7 @@ from plant import (ArmPlant, BASE_MAX_STEP_DEG, BASE_MAX_VELOCITY_DEG_S,
                    CONTROL_PERIOD_S)              # noqa: E402
 from twin import Twin                             # noqa: E402
 
-IK_PATH = os.path.join(HERE, '..', '..', '.workbuddy', 'tmp', 'ik', 'ik_solver.py')
+IK_PATH = os.path.join(HERE, '..', 'rua_esp', 'ik_solver.py')
 _spec = importlib.util.spec_from_file_location('esp_ik', IK_PATH)
 ik = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ik)

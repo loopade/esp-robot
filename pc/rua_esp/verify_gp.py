@@ -733,11 +733,13 @@ def run(workdir=None):
                 {'frames': len(frame_ids), 'distinct_uv': distinct_uv,
                  'uv_trace': uv_trace,
                  'history': hist_check})
-            # 左转越过遮挡直到跟踪丢失：撤下实时点，保留二维与原因；不继续运动
+            # 左转越过视场直到跟踪丢失：撤下实时点，保留二维与原因；不继续运动。
+            # 车载相机改挂真实光心并读彩色内参后，目标出画约需 0.74 rad 左转
+            # （57 步 @0.06 s）；上限留余量，仍以“实际丢失”为触发而不是固定步数。
             lost = None
             last_uv = uv_trace[-1]
             last_tracked = tracked_now
-            for index in range(1, 25):
+            for index in range(1, 81):
                 state = _turn(rig, -600, 600)
                 look_l = rig.unit.look('rgbd')
                 s = look_l.get('tracking') or {}
@@ -851,30 +853,55 @@ def run(workdir=None):
                  'plan0': plan0['status'],
                  'stance': {k: stance.get(k) for k in
                             ('status', 'forward_m', 'lateral_m', 'workspace_check')}})
-            # 判定性回归：文本代表点 Z≈0.099 低于先前点选高度；预抓点若仍按
-            # 固定 Z 偏移下移会得到 path_unreachable，而固定高度 0.300 与
-            # trajectory.build 同一几何（构建通过、规划可解）。
+            # 判定性回归：观测到的红块点 Z≈0.08 低于已验证抓取高度；预抓点
+            # 固定 0.300 m 时接近路径与 trajectory.build 同一几何（构建通过、
+            # 默认规划 path_unverified）。旧实现按 +0.170 m 偏移把预抓点随观测
+            # Z 压低：在当前 J1 mimic −0.75 的 IK 下，z=0.080 时要压到 0.250 m
+            # 仍可达（不再区分），但低到 z=0.040 时预抓点为 0.210 m，落在预抓
+            # 点 [0.195,0.049] 不可达带（0.08~0.20 m），可作旧行为反例。
             nominal = [0.24, 0.06, point0[2]]
             fixed_plan = rc.plan_grasp(nominal, collision_check=None)
             legacy_pre = point0[2] + 0.170
             legacy_plan = rc.plan_grasp(nominal, collision_check=None,
                                         pre_grasp_z_m=legacy_pre)
+            low_point = [0.24, 0.06, 0.040]
+            low_fixed = rc.plan_grasp(low_point, collision_check=None)
+            low_legacy_z = 0.040 + 0.170
+            low_legacy = rc.plan_grasp(low_point, collision_check=None,
+                                       pre_grasp_z_m=low_legacy_z)
             try:
-                tj.build(grasp_z_mm=round(point0[2] * 1000.0), check=True)
+                built = tj.build(grasp_z_mm=round(point0[2] * 1000.0), check=True)
                 build_ok = True
+                geometry_matches = (
+                    len(fixed_plan.get('approach_path') or []) == len(built.approach)
+                    and all(
+                        np.allclose(w['point_m'], p, atol=1.5e-4)
+                        for w, p in zip(fixed_plan['approach_path'], built.approach)))
             except ValueError:
                 build_ok = False
+                geometry_matches = False
             report.check(
                 'P2_low_observed_z_approach_matches_calibrated_trajectory',
                 fixed_plan['status'] == 'path_unverified'
                 and fixed_plan['pre_grasp_m'][2] == 0.300
                 and build_ok is True
-                and legacy_plan['status'] == 'path_unreachable',
+                and geometry_matches
+                and low_fixed['status'] == 'path_unverified'
+                and low_fixed['pre_grasp_m'][2] == 0.300
+                and low_legacy['status'] == 'path_unreachable'
+                and (low_legacy.get('failed_waypoint') or {}).get('name') == 'pre',
                 {'observed_z': point0[2],
                  'pre_grasp_m': fixed_plan.get('pre_grasp_m'),
                  'fixed_status': fixed_plan['status'],
+                 'geometry_matches_trajectory': geometry_matches,
                  'legacy_lowered_pre_z': round(legacy_pre, 4),
                  'legacy_status': legacy_plan['status'],
+                 'low_probe_z': 0.040,
+                 'low_fixed_status': low_fixed['status'],
+                 'low_legacy_pre_z': round(low_legacy_z, 4),
+                 'low_legacy_status': low_legacy['status'],
+                 'low_legacy_failed': (low_legacy.get('failed_waypoint') or {})
+                 .get('name'),
                  'trajectory_build_ok': build_ok})
         finally:
             rig.close()

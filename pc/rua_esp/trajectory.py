@@ -34,8 +34,9 @@ JAW_HOLD = -82.0                   # 闭合保持角：首次接触约 −74°�
 
 # 已验证标称抓取几何（2026-12-13 标定）：
 #   * 夹持点 XY = 物体中心 XY `[0.240, 0.060]`，Z 由抓取高度给出；
-#   * 预抓点高度固定 `0.300`（不随抓取高度下移）。低抓取点若按固定 Z 偏移
-#     把预抓点一起压低，接近路径中间点会跌出可达壳——`trajectory.build` 与
+#   * 预抓点高度固定 `0.300`（不随抓取高度下移）。若把预抓点随观测 Z 用旧
+#     的 +0.170 m 偏移一起压低，在当前 IK 下预抓点 z 落在 0.08~0.20 m 不可达
+#     带（如抓取 z=0.040 → 0.210 m）会无解；`trajectory.build` 与
 #     `reachability.plan_grasp` 共用这一组几何，避免两处各算一套。
 NOMINAL_GRASP_XY_M = (0.240, 0.060)
 PRE_GRASP_M = np.array([0.195, 0.049, 0.300])
@@ -114,12 +115,14 @@ def _require_reachable(trajectory):
                        trajectory.grasp[2] * 1000)) from None
 
 
-def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1e-4):
+def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1e-4,
+               fail_tol=5e-4):
     """夹持点 + 张口 → 6 个关节角的**度**数值。
 
     IK 收的是工具原点（比夹持点近 PINCH_DEPTH），两者互相依赖，所以固定种子姿态
-    迭代到夹持点收敛。收敛不了就按最后一次结果返回，不假装成功——残余误差由
-    调用方的到位判据（固件遥测）兜住。
+    迭代到夹持点收敛。固定种子给出的初始偏移方向可能把工具原点一次推出可达壳
+    （例如贴着壳边界的抬升终点），此时改用限位内最近解继续迭代，而不是直接放弃。
+    迭代结束残余超过 ``fail_tol`` 即抛 ``ValueError``，不把未收敛解冒充可达。
     """
     seedq = dict(seed or SEED)
     seedq['joint_5'] = float(jaw_deg)
@@ -127,16 +130,25 @@ def tool_point(pinch, jaw_deg, roll_deg=ROLL_DEG, seed=None, iterations=8, tol=1
     rotation, _ = ik.fk(seedq)[ik.TOOL]
     command = np.asarray(pinch, dtype=float) - PINCH_DEPTH * rotation[:, 1] - TIP_OFFSET_Z * rotation[:, 2]
     solution = None
+    residual = float('inf')
     for _ in range(iterations):
-        solution = ik.solve_pose(tuple(command), roll=math.radians(roll_deg),
-                                 current={'joint_5': math.radians(jaw_deg)})
+        try:
+            solution = ik.solve_pose(tuple(command), roll=math.radians(roll_deg),
+                                     current={'joint_5': math.radians(jaw_deg)})
+        except ValueError:
+            solution = ik.solve_pose_report(
+                tuple(command), roll=math.radians(roll_deg),
+                current={'joint_5': math.radians(jaw_deg)})['joints']
         rotation, position = ik.fk(solution)[ik.TOOL]
         error = np.asarray(pinch, dtype=float) - (np.asarray(position)
                                                   + PINCH_DEPTH * rotation[:, 1]
                                                   + TIP_OFFSET_Z * rotation[:, 2])
-        if float(np.linalg.norm(error)) < tol:
+        residual = float(np.linalg.norm(error))
+        if residual < tol:
             break
         command = command + error
+    if solution is None or residual > fail_tol:
+        raise ValueError('夹持点不可达或迭代未收敛：残余 %.2f mm' % (residual * 1000))
     target = {name: float(np.degrees(solution[name])) for name in ORDER[:4]}
     target['joint_5'] = float(jaw_deg)
     target['joint_6'] = 0.0

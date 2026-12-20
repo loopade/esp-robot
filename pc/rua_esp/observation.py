@@ -87,16 +87,13 @@ def _opencv_distortion(raw):
 def load_calibration_profiles(path=DEFAULT_CALIBRATION):
     """读官方标定文件，给出本工具接受的内参模式。
 
-    * ``twin_render``：pc/twin/mjcf.py 用深度段内参渲染 RGB-D（理想针孔、无畸变）；
+    * ``twin_render``：pc/twin/mjcf.py 用彩色口内参渲染 RGB-D（理想针孔、无畸变）；
     * ``astra_color``：真机彩色流内参 + 出厂畸变（OpenCV 顺序）。
     帧声明自己的模式和内参，工具拿这里逐项比对，不匹配即拒绝三维坐标。
     """
     with open(path, 'r', encoding='utf-8') as handle:
         raw = json.load(handle)
-    depth, color = raw['depth'], raw['color']
-    k_depth = np.array([[depth['fx'], 0.0, depth['cx']],
-                        [0.0, depth['fy'], depth['cy']],
-                        [0.0, 0.0, 1.0]], dtype=np.float64)
+    color = raw['color']
     k_color = np.array([[color['fx'], 0.0, color['cx']],
                         [0.0, color['fy'], color['cy']],
                         [0.0, 0.0, 1.0]], dtype=np.float64)
@@ -104,9 +101,9 @@ def load_calibration_profiles(path=DEFAULT_CALIBRATION):
             'path': os.path.abspath(path),
             'profiles': {
                 'twin_render': {
-                    'K': k_depth, 'image_size': [int(depth['height']), int(depth['width'])],
+                    'K': k_color, 'image_size': [int(color['height']), int(color['width'])],
                     'distortion': None, 'model': 'pinhole_no_distortion',
-                    'note': 'pc/twin/mjcf.py:load_calibration uses depth intrinsics for '
+                    'note': 'pc/twin/mjcf.py:load_calibration uses colour intrinsics for '
                             'rendered RGB-D'},
                 'astra_color': {
                     'K': k_color, 'image_size': [int(color['height']), int(color['width'])],

@@ -36,7 +36,11 @@ class Twin:
         self.calib = mjcf.load_calibration(
             self.scene['camera']['calibration'] if os.path.isabs(self.scene['camera']['calibration'])
             else os.path.normpath(os.path.join(HERE, self.scene['camera']['calibration'])))
-        self.plant = plant_mod.ArmPlant()
+        # 从动轴传动关系以 URDF <mimic> 为唯一来源（Fusion Motion Link 导出）。
+        self.mimic = {name: joint['mimic']
+                      for name, joint in self.builder.robot['joints'].items()
+                      if joint.get('mimic')}
+        self.plant = plant_mod.ArmPlant(mimic=self.mimic)
         self.chassis = chassis_mod.ChassisPlant(self.scene.get('chassis'))
         self.physics = physics
         self.lock = threading.RLock()
@@ -61,7 +65,7 @@ class Twin:
     def reset(self):
         with self.lock:
             mujoco.mj_resetData(self.model, self.data)
-            self.plant = plant_mod.ArmPlant()
+            self.plant = plant_mod.ArmPlant(mimic=self.mimic)
             self.chassis = chassis_mod.ChassisPlant(self.scene.get('chassis'))
             self._write_arm()
             mujoco.mj_forward(self.model, self.data)
@@ -140,7 +144,12 @@ class Twin:
     def _renderer(self, width, height):
         key = (width, height)
         if key not in self._renderers:
-            self._renderers[key] = mujoco.Renderer(self.model, height, width)
+            renderer = mujoco.Renderer(self.model, height, width)
+            # 首帧的渲染器创建与着色器编译是仿真器初始化开销，不属于相机采集延迟；
+            # 建好后空渲染一帧预热，避免它落进 capture() 的采集计时窗口。
+            renderer.update_scene(self.data)
+            renderer.render()
+            self._renderers[key] = renderer
         return self._renderers[key]
 
     def capture(self, camera=ASTRA, include_depth=True):
@@ -154,11 +163,11 @@ class Twin:
         if cam_id < 0:
             raise ValueError('没有相机 %s' % camera)
         with self.lock:
-            # 采集时刻用本机单调钟（与 PC 侧过期判定同一时基），在渲染瞬间取；
-            # 不用墙钟、不用帧计数器，也不用接收时间。
-            captured_at = time.monotonic()
             width, height = self.calib['width'], self.calib['height']
             renderer = self._renderer(width, height)
+            # 采集时刻用本机单调钟（与 PC 侧过期判定同一时基），在渲染瞬间取；
+            # 不用墙钟、不用帧计数器，也不用接收时间。渲染器初始化在计时之前。
+            captured_at = time.monotonic()
             renderer.update_scene(self.data, camera=cam_id, scene_option=self._option)
             rgb = renderer.render().copy()
             depth = None

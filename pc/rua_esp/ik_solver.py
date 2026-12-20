@@ -68,6 +68,7 @@ def load(path=XACRO):
 
 
 JOINTS = load()
+J1_SLAVE_MULT = JOINTS['joint_1_slave']['mimic'][1]   # URDF <mimic>，当前导出 −0.75
 MOVING = ('joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_5_slave')
 TOOL = '夹爪_1'   # J4 的子 link，末端位置取它的原点
 
@@ -108,26 +109,49 @@ P2 = _Z['J2臂_1'][1]
 P3 = _Z['J3臂_1'][1]
 P4 = _Z[TOOL][1]
 Z2 = P2[2]
-YAW_ZERO = math.atan2(P4[1] - C1[1], P4[0] - C1[0])
+
+# J2 世界轴决定臂平面（J2/J3 同轴）：径向 e_r = axis2 × z，切向 e_t 为 e_r 顺时针 90°。
+# 把水平 xy 投到平面坐标 (切向, 径向)，后续公式就与 base_link 朝向无关，
+# 不再假定“径向 = +Y”（14:59 重新导出把 base 朝向改到 +X 后旧假定失效）。
+_d2 = JOINTS['joint_2']
+_Rp2 = _Z[_d2['parent']][0]
+_axis2 = _Rp2 @ rpy_matrix(_d2['rpy']) @ np.asarray(_d2['axis'], dtype=float)
+_axis2 = _axis2 / np.linalg.norm(_axis2)
+if abs(_axis2[2]) > 1e-3:
+    raise ValueError('J2 轴不在水平面，当前解析 IK 只支持水平 J2/J3 轴')
+_er = np.array([_axis2[1], -_axis2[0]], dtype=float)
+_er = _er / np.linalg.norm(_er)
+_et = np.array([_er[1], -_er[0]], dtype=float)
+
+
+def _to_plane(xy):
+    """世界水平 xy -> (切向, 径向)，已减去 J1 轴位置 C1。"""
+    v = np.asarray(xy, dtype=float) - C1
+    return np.array([float(v @ _et), float(v @ _er)])
+
+
+C1p = _to_plane(C1)
+P2p, P3p, P4p = _to_plane(P2[:2]), _to_plane(P3[:2]), _to_plane(P4[:2])
+YAW_ZERO = math.atan2(P4p[1] - C1p[1], P4p[0] - C1p[0])
 
 
 def yaw_local(xy, psi):
-    """世界 XY -> 绕从动偏航轴转 -psi 后的局部 XY。"""
-    v = np.asarray(xy, dtype=float) - C1
+    """世界 XY -> 绕从动偏航轴转 -psi 后的平面 (切向, 径向)。"""
+    v = _to_plane(xy)
     c, s = math.cos(psi), math.sin(psi)
     return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
 
 
-# 零位时两段杆在 (径向 y, z) 平面的向量；J2 轴恰在偏航轴上，径向坐标为 0。
-A = np.array([P3[1] - P2[1], P3[2] - P2[2]])
-B = np.array([P4[1] - P3[1], P4[2] - P3[2]])
+# 零位时两段杆在 (径向, z) 平面的向量；J2 轴恰在偏航轴上，径向坐标为 0。
+A = np.array([P3p[1] - P2p[1], P3[2] - P2[2]])
+B = np.array([P4p[1] - P3p[1], P4[2] - P3[2]])
 L1, L2 = np.linalg.norm(A), np.linalg.norm(B)
 # A 与 B 在零位并不共线，余弦定理算出的是它们夹角的变化量，不是 q3 本身。
 GAMMA = math.atan2(B[1], B[0]) - math.atan2(A[1], A[0])
 
 
 def planar_angle_rot(v, q):
-    """绕世界 -X 转 q 时，(y,z) 平面向量的旋转。"""
+    """J2/J3 在 (径向, z) 平面内按关节正方向转 q 时向量的旋转。"""
     c, s = math.cos(q), math.sin(q)
     return np.array([c*v[0] + s*v[1], -s*v[0] + c*v[1]])
 
@@ -135,32 +159,33 @@ def planar_angle_rot(v, q):
 def ik(xyz):
     """给末端目标位置 (x,y,z) 米，产出 (q1 电机, q2, q3)，J4=0。
 
-    J1 通过 mimic −1 驱动从动轴，所以电机角 = −偏航角。
+    J1 通过 mimic 从动轴带动整臂：从动轴转角 = multiplier × 电机角，
+    所以电机角 = 偏航角 / multiplier（当前 URDF multiplier=−0.75，
+    即电机角 = −偏航角/0.75）。
     """
     x, y, z = xyz
-    X, Y = x - C1[0], y - C1[1]
+    X, Y = _to_plane((x, y))
     rxy = math.hypot(X, Y)
-    # 俯仰只改变 yaw 局部系的 y,z，x 恒等于零位工具点的 x 偏移；
+    # 俯仰只改变偏航局部系的 (径向, z)，切向恒等于零位工具点的切向偏移；
     # 用这个约束反解偏航角，不能用工具点方位角（俯仰会把它带偏）。
-    a = P4[0] - C1[0]
+    a = P4p[0] - C1p[0]
     if rxy < 1e-9 or abs(a) > rxy + 1e-9:
         raise ValueError('目标 XY 与 J1 轴几何不相容')
     phi = math.atan2(Y, X)
     delta = math.acos(max(-1.0, min(1.0, a / rxy)))
     for psi in (phi - delta, phi + delta):
         c, s = math.cos(psi), math.sin(psi)
-        yl = -s * X + c * Y
-        P = np.array([yl - (P2[1] - C1[1]), z - Z2])
+        rl = -s * X + c * Y
+        P = np.array([rl - (P2p[1] - C1p[1]), z - Z2])
         r = np.linalg.norm(P)
         cos3 = (r*r - L1*L1 - L2*L2) / (2*L1*L2)
         if abs(cos3) > 1.0 + 1e-9:
             continue
         cos3 = max(-1.0, min(1.0, cos3))
         for q3 in (math.acos(cos3) + GAMMA, -math.acos(cos3) + GAMMA):
-            # (y,z) 平面用复数 y+iz 表示时，绕 -X 转 q 等价于乘 e^{-iq}
             W = A + planar_angle_rot(B, q3)
             q2 = math.atan2(W[1], W[0]) - math.atan2(P[1], P[0])
-            yield -psi, q2, q3
+            yield psi / J1_SLAVE_MULT, q2, q3
 
 
 def solve_pose(xyz, roll=0.0, current=None):
