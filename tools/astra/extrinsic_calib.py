@@ -5,8 +5,10 @@
 - 相机内参（彩色口）来自 pc/calibration/astra_pro_plus_060F.json，本脚本只求解外参。
 - 靶标是 tools/astra/fixture/make_hole_grid.py 生成的 4x4 镂空棋盘格：3x3 内角点、
   格距 40 mm。角点物体坐标见 BOARD_OBJ（相对板中心的 3x3 网格，单位 m）。
-- 相机挂在 joint_6 云台上，J6 是唯一改变相机位姿的关节（行程 -28°~0°）。项目主人
-  2026-12-20 确认 J6 指令角可视为曝光姿态实测，因此只把 J6 角当已知量。
+- 相机挂在 joint_6 云台上，J6 是唯一改变相机位姿的关节（行程 -28°~0°）。实拍发现
+  云台指令角与实际俯仰角不一致（先回零再切目标，图像纯旋转测得指令 -24° 只转约
+  16.6°），项目主人 2026-12-20 接受近似值；因此除 manifest 给定 q6_deg 外，可用
+  `--pitch-from-zero` 由同次回零帧与目标帧估计近似俯仰角。
 - 同一块板可换位置摆多组（manifest 的 board 字段），每组有独立未知板位姿。单摆位在
   斜俯视角下平移弱方向误差可达 2 mm 量级；实测性合成对照里 3 个摆位可降到 <1 mm。
 
@@ -45,6 +47,8 @@ manifest（图像路径相对 manifest 所在目录；board 为摆位编号，�
         {"name": "a3", "rgb": "a3.png", "q6_deg": -22.0, "board": "A"}], ...}
 "split": "holdout" 的帧不参与拟合，只报留出残差；其 board 必须已在 calib 帧中出现
 （用拟合出的板位姿预测新 J6 姿态）。至少 4 帧 calib，J6 摆幅 >= 5°。
+加 `--pitch-from-zero` 时每帧另需 `"zero_rgb"`：用该帧与同次回零帧的角点射线纯旋转
+角代替 `q6_deg`（忽略平移视差，属近似俯仰角；回零帧与目标帧需同一摆位）。
 
 `--self-test` 用 URDF 关节链 + 彩色内参 + 实际靶标图案（含 6mm 桥与 3mm 边框）渲染
 3 摆位 × 4 仰角图像，跑完整「渲染 → 角点检测 → 求解」闭环，并做可证伪反例
@@ -105,7 +109,7 @@ def _rotvec(rv) -> np.ndarray:
 
 
 def _fk_optical(q6_deg: float):
-    """URDF 链基座→camera_optical_frame：返回 (R, p)，q6 由项目主人确认按实测处理。"""
+    """URDF 链基座→camera_optical_frame：返回 (R, p)，q6 为给定俯仰角（负值=下俯）。"""
     R, p = kin.fk({'joint_6': math.radians(q6_deg)})['camera_optical_frame']
     return np.array(R, dtype=np.float64), np.array(p, dtype=np.float64)
 
@@ -489,12 +493,36 @@ def _param_order_text(mode, ng):
     return '[d_rot_rad(3), d_trans_m(3)] + %d×%s' % (ng, g)
 
 
-def run_manifest(manifest_path: Path, out_path: Path, board_mode: str, max_rms: float):
+def _pitch_from_zero_pair(zero_corners, target_corners, K, D):
+    """由零位帧与目标帧的角点射线求相机纯旋转角（FK 约定，负值=下俯，单位度）。
+
+    只把相机在 J6 下的转动当作纯旋转（忽略平移视差，约几像素量级），用于云台
+    指令角与实际转角不一致时的近似俯仰角；不是精密角度测量，不替代量角器/编码器。
+    """
+    def rays(c):
+        p = cv2.undistortPoints(np.asarray(c, np.float64).reshape(-1, 1, 2),
+                                K, D).reshape(-1, 2)
+        v = np.hstack([p, np.ones((len(p), 1))])
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
+    v0 = rays(zero_corners)
+    v1 = rays(target_corners)
+    U, _, Vt = np.linalg.svd(v0.T @ v1)
+    R = Vt.T @ U.T
+    if np.linalg.det(R) < 0:
+        Vt[-1] *= -1
+        R = Vt.T @ U.T
+    rv, _ = cv2.Rodrigues(R)
+    return -math.degrees(float(np.linalg.norm(rv)))
+
+
+def run_manifest(manifest_path: Path, out_path: Path, board_mode: str, max_rms: float,
+                 pitch_from_zero: bool = False):
     data = json.loads(manifest_path.read_text(encoding='utf-8'))
     frames = data.get('frames') or []
     base = manifest_path.parent
     records, calib, holdout = [], [], []
     board_index, groups = {}, []
+    K, D = _color_intrinsics()
     for f in frames:
         name = f.get('name') or f['rgb']
         raw = Path(f['rgb'])
@@ -509,7 +537,20 @@ def run_manifest(manifest_path: Path, out_path: Path, board_mode: str, max_rms: 
         corners = detect_corners(gray)
         if corners is None:
             raise ValueError('%s 未检到 3x3 内角点（9 角）' % img_path.name)
-        q6 = float(f['q6_deg'])
+        if pitch_from_zero:
+            if 'zero_rgb' not in f:
+                raise ValueError('%s 缺 zero_rgb，无法由图像求俯仰角' % name)
+            zraw = Path(f['zero_rgb'])
+            zpath = (zraw if zraw.is_absolute() else base / zraw).resolve()
+            zgray = cv2.imread(str(zpath), cv2.IMREAD_GRAYSCALE)
+            if zgray is None or zgray.shape != (480, 640):
+                raise ValueError('零位帧不可用：%s' % zpath)
+            zcorners = detect_corners(zgray)
+            if zcorners is None:
+                raise ValueError('%s 零位帧未检到 3x3 内角点' % zpath.name)
+            q6 = _pitch_from_zero_pair(zcorners, corners, K, D)
+        else:
+            q6 = float(f['q6_deg'])
         split = f.get('split', 'calib')
         board = f.get('board', 'A')
         if split == 'calib':
@@ -524,11 +565,13 @@ def run_manifest(manifest_path: Path, out_path: Path, board_mode: str, max_rms: 
                                  '其板位姿未知无法评估留出残差' % (name, board))
             gi = board_index[board]
             holdout.append((q6, corners, gi))
-        records.append({'name': name, 'rgb': str(img_path), 'sha256': _sha256(img_path),
-                        'q6_deg': q6, 'board': board, 'split': split})
+        rec = {'name': name, 'rgb': str(img_path), 'sha256': _sha256(img_path),
+               'q6_deg': q6, 'board': board, 'split': split}
+        if pitch_from_zero:
+            rec['q6_deg_command'] = f.get('q6_deg')
+        records.append(rec)
     if len(calib) < 4:
         raise ValueError('calib 帧不足 4（%d）' % len(calib))
-    K, D = _color_intrinsics()
     result = solve_extrinsic([q for q, _, _ in calib], [c for _, c, _ in calib], board_mode,
                              [g for _, _, g in calib], K, D)
     hold_rms = (_holdout_rms(result, [q for q, _, _ in holdout], [c for _, c, _ in holdout],
@@ -546,6 +589,7 @@ def run_manifest(manifest_path: Path, out_path: Path, board_mode: str, max_rms: 
         'calibration_id': load_calibration(str(CALIB_PATH))['calibration_id'],
         'board': {'squares': GRID, 'cell_m': CELL_M, 'inner_corners': INNER * INNER},
         'board_mode': board_mode,
+        'pitch_source': 'image_zero_pair_pure_rotation' if pitch_from_zero else 'manifest_q6_deg',
         'extrinsic': {
             'parent': 'camera_optical_frame',
             'child': 'rgb_optical',
@@ -587,6 +631,9 @@ def main(argv=None):
     ap.add_argument('--manifest', help='帧清单 JSON')
     ap.add_argument('--out', help='结果 JSON')
     ap.add_argument('--board-mode', choices=('free', 'flat'), default='free')
+    ap.add_argument('--pitch-from-zero', action='store_true',
+                    help='每帧由同次回零帧与目标帧角点求俯仰角（manifest 帧需含 zero_rgb），'
+                         '替代 q6_deg；忽略平移视差，属近似角度')
     ap.add_argument('--max-rms-px', type=float, default=1.0)
     a = ap.parse_args(argv)
     if a.self_test:
@@ -595,7 +642,7 @@ def main(argv=None):
         ap.error('需要 --manifest 和 --out（或 --self-test）')
     try:
         return run_manifest(Path(a.manifest).resolve(), Path(a.out).resolve(),
-                            a.board_mode, a.max_rms_px)
+                            a.board_mode, a.max_rms_px, a.pitch_from_zero)
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print('[ERROR] %s' % exc, file=sys.stderr)
         return 2

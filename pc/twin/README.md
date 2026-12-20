@@ -7,8 +7,8 @@
 - `scene.json`：抓取验收场景（桌面、支撑台、红/蓝块和杯子、外部工位相机 `fixture`），供 `verify_twin.py` 使用。Astra 用 `base_link` 上方 0.45 m、朝物体俯视的**假设安装位**（`camera.mounts.cad.source` 有出处）：导出器修复后 CAD 真值相机在 base 上方 10.9 cm、镜头朝下，比支撑台上的物体还低，看不到它们，故仍保留 assumed 俯视位。不是手眼标定。
 - `scene_mobility.json`：任务 T 的整机移动场景。从 `scene.json` 派生，台面移出底盘行程、去掉外部俯视相机，靶标 `landmark_red` 是**世界静止仿真物**。此场景的 Astra 显式固定在原先经 T4 验证的 assumed 车载位姿（挂 `base_link` 世界坐标），不再跟随 CAD 相机 link——导出器修复把该 link 从 base 下方移到上方，跟随会使靶标出视场。不声称是真实手眼外参。带 `track_support` 支撑面（顶面 z=0，与 CAD base_link 底面齐平）：台面移走后底盘曾悬空 0.62 m，静止时相机持续下沉；控制器 `twin.py:_write_chassis` 只写平面 (x,y,yaw)、垂直交给重力与接触，配合支撑面消除漂移。
 - `scene_goose.json` 供 `pc/rua_esp/grasp_demo.py` 演示立式块抓取。鹅头机位与实拍的差异见 `FACTS.md`「车载视觉基准」。
-- `scene_parking.json`：任务 Q + P + T 的可达性与停靠重测场景。从 `scene_goose.json` 派生，保留同一桌面与 assumed 俯视相机安装位（非手眼标定），目标块移到世界 `[0.50, 0.06, 0.08]` 并着红色供确定性点选：仅局部可见， x=0.50 m 超出臂展 0.269 m，底盘直行靠近后进入标称抓取工位附近。由 `pc/rua_esp/verify_reachability.py` 使用；物体位置是仿真安排，不是实物标定。
-- `scene_grounding.json`：任务 G + P 换目标复测场景。从 `scene_parking.json` 派生，保留同一桌面与 assumed 相机安装位，红色目标块从 x=0.50 m 改到世界 `[0.46, 0.06, 0.08]`（改变目标位置，尺寸/质量/摩擦不变）。由 `pc/rua_esp/verify_gp.py` 使用；同类诱饵红块、静态遮挡板和预置对齐位对照场景均由脚本临时派生，不改本文件。物体位置是仿真安排，不是实物标定。
+- `scene_parking.json`：任务 Q + P + T 的可达性与停靠重测场景。从 `scene_goose.json` 派生，保留同一桌面与 `camera_optical_frame` 鹅头机位（外参读 `pc/calibration/rgb_optical_extrinsic.json`，status=approximate，非 G0 独立证据），目标块移到世界 `[0.50, 0.06, 0.08]` 并着红色供确定性点选：仅局部可见， x=0.50 m 超出臂展 0.269 m，底盘直行靠近后进入标称抓取工位附近。由 `pc/rua_esp/verify_reachability.py` 使用；物体位置是仿真安排，不是实物标定。
+- `scene_grounding.json`：任务 G + P 换目标复测场景。从 `scene_parking.json` 派生，保留同一桌面与近似标定的鹅头机位，红色目标块从 x=0.50 m 改到世界 `[0.46, 0.06, 0.08]`（改变目标位置，尺寸/质量/摩擦不变）。由 `pc/rua_esp/verify_gp.py` 使用；同类诱饵红块、静态遮挡板和预置对齐位对照场景均由脚本临时派生，不改本文件。物体位置是仿真安排，不是实物标定。
 
 **相机挂在 `joint_6` 上**：xacro 关节链是 `base_link → arm_base_link_1 → astra云台_1_云台底座_1 → joint_6 → astra云台_1_astra支架_1 → astra云台_1_astra_v1_1_Astra_1`（`joint_6` 的子连杆就是相机支架）。所以真机相机随 J6 俯仰（URDF 限位 −28°…0°），不随 J1–J5。云台底座固定在 `arm_base_link_1` 上，臂绕 J1 转的是 `J1中心轴_1` 那条支链，相机不在其中。
 

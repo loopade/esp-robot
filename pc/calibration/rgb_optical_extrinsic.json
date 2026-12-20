@@ -1,0 +1,146 @@
+{
+  "schema": "astra_camera_extrinsic_v1",
+  "calibration_id": "astra_pro_plus_060F",
+  "status": "approximate",
+  "parent": "camera_optical_frame",
+  "child": "rgb_optical",
+  "convention": "p_parent = T @ p_child; child 为 ROS 光学系 +Z 前 +X 右 +Y 下; 单位 m",
+  "T_optical_frame_rgb": [
+    [
+      0.9988169603804883,
+      -0.012952967801706385,
+      0.04687110283970222,
+      -0.012189741642884408
+    ],
+    [
+      0.013145307348169677,
+      0.9999063849379182,
+      -0.003797664427769049,
+      -0.003980797617990726
+    ],
+    [
+      -0.04681752397344547,
+      0.004409306692864952,
+      0.9988937268115583,
+      -0.003967129892312065
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "rotation_axis_angle_deg": {
+    "rotvec_deg": [
+      0.235,
+      2.685,
+      0.748
+    ],
+    "angle_deg": 2.797
+  },
+  "translation_mm": [
+    -12.19,
+    -3.98,
+    -3.97
+  ],
+  "quality": {
+    "rms_px": 1.486,
+    "max_abs_px": 4.37,
+    "frame_rms_px": [
+      0.93,
+      1.23,
+      1.42,
+      2.09,
+      1.81,
+      2.17,
+      1.54,
+      2.15,
+      0.88,
+      0.83,
+      0.79,
+      0.81
+    ],
+    "threshold_px": 1.0,
+    "threshold_met": false,
+    "note": "rms 1.486 px 未达 1.0 px 合格线；云台俯仰角由图像纯旋转近似求得（忽略平移视差），且 free 单摆位下绕/沿相机 X 轴不可辨，属近似值，不能作为 G0 独立证据。"
+  },
+  "pitch_source": "image_zero_pair_pure_rotation",
+  "board": {
+    "squares": 4,
+    "cell_m": 0.04,
+    "inner_corners": 9
+  },
+  "board_mode": "free",
+  "frames_pitch": [
+    {
+      "command_deg": -4,
+      "pitch_deg": -0.94,
+      "rms_px": 0.93
+    },
+    {
+      "command_deg": -8,
+      "pitch_deg": -3.17,
+      "rms_px": 1.23
+    },
+    {
+      "command_deg": -12,
+      "pitch_deg": -7.07,
+      "rms_px": 1.42
+    },
+    {
+      "command_deg": -16,
+      "pitch_deg": -9.41,
+      "rms_px": 2.09
+    },
+    {
+      "command_deg": -20,
+      "pitch_deg": -13.25,
+      "rms_px": 1.81
+    },
+    {
+      "command_deg": -24,
+      "pitch_deg": -16.9,
+      "rms_px": 2.17
+    },
+    {
+      "command_deg": -24,
+      "pitch_deg": -16.32,
+      "rms_px": 1.54
+    },
+    {
+      "command_deg": -20,
+      "pitch_deg": -12.76,
+      "rms_px": 2.15
+    },
+    {
+      "command_deg": -16,
+      "pitch_deg": -9.83,
+      "rms_px": 0.88
+    },
+    {
+      "command_deg": -12,
+      "pitch_deg": -7.4,
+      "rms_px": 0.83
+    },
+    {
+      "command_deg": -8,
+      "pitch_deg": -3.01,
+      "rms_px": 0.79
+    },
+    {
+      "command_deg": -4,
+      "pitch_deg": -1.12,
+      "rms_px": 0.81
+    }
+  ],
+  "identifiability": {
+    "placements": 1,
+    "rank": 10,
+    "params": 12,
+    "expected_rank": 10,
+    "nullity": 2,
+    "note": "free 单摆位：绕相机 X 轴旋转与沿相机 X 轴平移不可辨；平移 y/z 与俯仰角尺度弱可辨，换参考帧/噪声可移动约 20 mm；仅作近似机位。"
+  },
+  "source": "tools/astra/extrinsic_calib.py --manifest .workbuddy/tmp/extr_capture/run2/manifest_measured.json --board-mode free --pitch-from-zero; 12 帧（-4/-8/-12/-16/-20/-24° 正反各一遍，每次先回零），2026-12-20"
+}

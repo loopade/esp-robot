@@ -198,6 +198,6 @@ python pc/twin/verify_twin_mobility.py              # 10/10
 
 ## 已知未收口
 
-- 相机安装位在场景里是 assumed（非手眼标定），见 `pc/twin/scene_goose.json` 的 `note`。
+- 相机安装位：`scene_goose.json`/`scene_parking.json`/`scene_grounding.json` 挂 `camera_optical_frame`，叠加 `pc/calibration/rgb_optical_extrinsic.json` 的近似外参（status=approximate，rms 未达 1.0 px 合格线，非 G0 独立证据）；`scene.json`/`scene_mobility.json` 仍为 assumed，见各 scene `note`。
 - 抬升终点按「相对抓取点的固定位移」算（`trajectory.LIFT_DELTA`），抓取高度变化时
   抬升量不变，但超出可达壳会在 `build()` 直接报错，不会给出一条跑不完的轨迹。

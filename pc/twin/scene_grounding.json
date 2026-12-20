@@ -101,7 +101,7 @@
    "goose": {
     "link": "camera_optical_frame",
     "from_optical_frame": true,
-    "source": "相机挂在 URDF 的 camera_optical_frame link 下，位姿由关节链正解给出、随 J6；不再用 assumed quat/pos。光心相对该系的精确偏移为待标定量，未标定时保持 0。内参读彩色口。"
+    "source": "相机挂在 URDF 的 camera_optical_frame link 下，位姿由关节链正解给出、随 J6；不再用 assumed quat/pos。光心/光轴近似外参读 pc/calibration/rgb_optical_extrinsic.json（status=approximate，rms 1.486 px 未达 1.0 px 合格线，非 G0 独立证据）。内参读彩色口。"
    }
   }
  },

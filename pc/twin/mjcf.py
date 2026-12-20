@@ -19,6 +19,8 @@ DEFAULT_SCENE = os.path.join(HERE, 'scene.json')
 DEFAULT_URDF = 'D:/OneDrive/Design/3D/机械臂/ros2/arm_description/urdf/机械臂.xacro'
 DEFAULT_MESHES = 'D:/OneDrive/Design/3D/机械臂/ros2/arm_description/meshes'
 DEFAULT_CALIB = os.path.normpath(os.path.join(HERE, '..', 'calibration', 'astra_pro_plus_060F.json'))
+DEFAULT_OPTICAL_EXTRINSIC = os.path.normpath(
+    os.path.join(HERE, '..', 'calibration', 'rgb_optical_extrinsic.json'))
 
 
 def _escape(name):
@@ -237,15 +239,23 @@ class SceneBuilder:
         camera_optical_frame 是 ROS 光学系（+Z 光轴前、+X 右、+Y 下），而 MuJoCo
         相机看向自身 -Z、+Y 为上。要使两者对齐，相机需在光系里绕 X 轴翻 180°：
         翻后相机 -Z 指向光系 +Z（前），相机 +Y 指向光系 -Y（上），+X 不变（右）。
-        此处用的是已建好的光学系定义，不是 assumed 机位；光心相对该系的精确偏移
-        是待标定量，未标定时保持 0，不编造数值。
+        真实 RGB 光心/光轴相对该系的近似外参来自 pc/calibration/rgb_optical_extrinsic.json
+        （T 映射 rgb_optical -> camera_optical_frame）；该文件标注 status=approximate，
+        rms 1.486 px 未达 1 px 合格线，不能当 G0 独立证据。
         """
         frame = 'camera_optical_frame'
         if frame not in self.robot['links']:
             raise ValueError('URDF 缺少 %s，from_optical_frame 机位无法生成；请先重新导出 xacro'
                              % frame)
-        # 绕 X 轴 π 的 MuJoCo wxyz 四元数 = (0, 1, 0, 0)
-        return [0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]
+        with open(DEFAULT_OPTICAL_EXTRINSIC, 'r', encoding='utf-8') as handle:
+            data = json.load(handle)
+        T = np.asarray(data['T_optical_frame_rgb'], dtype=float)
+        if T.shape != (4, 4) or not np.allclose(T[3], [0, 0, 0, 1], atol=1e-9):
+            raise ValueError('外参矩阵格式错误：%s' % DEFAULT_OPTICAL_EXTRINSIC)
+        R, t = T[:3, :3], T[:3, 3]
+        # 相机局部系相对 rgb 光学系：绕 X 轴 π（MuJoCo 看向 -Z、+Y 朝上）
+        R_body = R @ np.diag([1.0, -1.0, -1.0])
+        return t.tolist(), urdf_model.quat_from_matrix(R_body)
 
     def _child_lines(self, joint_name, joint, indent):
         pad = ' ' * indent
