@@ -78,7 +78,7 @@ def compare(twin, renderer, frames, output, photos):
             y, x = np.where(np.isin(bodies, jaws))
             centers[tag] = [float(x.mean()), float(y.mean())]
         results[tag] = dict(jaw_px=counts, mask_center=centers.get(tag))
-        path = photos / ('cal3_fpv_' + tag + '.jpg')
+        path = photos / f['photo']
         data = path.read_bytes() if path.is_file() else b''
         if digest(data) != f['sha256']:
             missing.append(path.name)
