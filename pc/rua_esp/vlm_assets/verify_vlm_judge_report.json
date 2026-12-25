@@ -1,0 +1,155 @@
+{
+  "schema": "esp_vlm_judge_verify_v1",
+  "status_label": "能力层验证/仿真探索，非正式验收",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "task_types_covered": [
+    "counting",
+    "object_color",
+    "scene_pose"
+  ],
+  "n_cases": 7,
+  "n_expected_match": 7,
+  "n_errors": 0,
+  "n_discriminative_pairs": 3,
+  "n_discriminative_pass": 3,
+  "cases": [
+    {
+      "task_type": "object_color",
+      "case_id": "real_no_red_block",
+      "image": "cal4_fpv_j1_+00.jpg",
+      "question": "图中是否有红色方块？如果有，说明大致在画面左/中/右；如果没有，就如实说没有，不要编造。",
+      "expected_substrings": [
+        "没有",
+        "无",
+        "不"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 没有红色方块\n置信度: 中\n依据: 图像中没有看到任何红色方块。",
+      "answer": "没有红色方块",
+      "confidence": "中",
+      "latency_sec": 0.39
+    },
+    {
+      "task_type": "object_color",
+      "case_id": "synthetic_red_block",
+      "image": "obj_red_block.png",
+      "question": "图中是否有红色方块？如果有，说明大致在画面左/中/右；如果没有，就如实说没有。",
+      "expected_substrings": [
+        "红",
+        "有"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 有\n置信度: 高\n依据: 图像中有一个红色的方块，位于画面的左中部。",
+      "answer": "有",
+      "confidence": "高",
+      "latency_sec": 0.21
+    },
+    {
+      "task_type": "object_color",
+      "case_id": "synthetic_blue_block",
+      "image": "obj_blue_block.png",
+      "question": "图中是否有红色方块？如果有，说明大致在画面左/中/右；如果没有，就如实说没有。",
+      "expected_substrings": [
+        "没有",
+        "无",
+        "蓝"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 没有\n置信度: 中\n依据: 图片中只有一个蓝色的方块，没有红色的方块。",
+      "answer": "没有",
+      "confidence": "中",
+      "latency_sec": 0.22
+    },
+    {
+      "task_type": "scene_pose",
+      "case_id": "real_gripper_tip_left",
+      "image": "cal4_fpv_j1_-09.jpg",
+      "question": "这张图里可见一个橙色的机械爪（夹爪）。它的尖端大致在画面的左边、中间还是右边？只看位置，不要管其他物体。",
+      "expected_substrings": [
+        "左"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 左边\n置信度: 高\n依据: 橙色机械爪的尖端大致在画面的左边。",
+      "answer": "左边",
+      "confidence": "高",
+      "latency_sec": 0.23
+    },
+    {
+      "task_type": "scene_pose",
+      "case_id": "real_gripper_tip_right",
+      "image": "cal4_fpv_j1_+09.jpg",
+      "question": "这张图里可见一个橙色的机械爪（夹爪）。它的尖端大致在画面的左边、中间还是右边？只看位置，不要管其他物体。",
+      "expected_substrings": [
+        "右"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 右边\n置信度: 高\n依据: 机械爪的尖端大致在画面的右边",
+      "answer": "右边",
+      "confidence": "高",
+      "latency_sec": 0.21
+    },
+    {
+      "task_type": "counting",
+      "case_id": "synthetic_count_1",
+      "image": "count_1.png",
+      "question": "画面里有几个彩色圆形？直接回答数字。",
+      "expected_substrings": [
+        "1",
+        "一个"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 1\n置信度: 高\n依据: 图像中只有一个红色圆形。",
+      "answer": "1",
+      "confidence": "高",
+      "latency_sec": 0.17
+    },
+    {
+      "task_type": "counting",
+      "case_id": "synthetic_count_3",
+      "image": "count_3.png",
+      "question": "画面里有几个彩色圆形？直接回答数字。",
+      "expected_substrings": [
+        "3",
+        "三个"
+      ],
+      "expected_match": true,
+      "error": null,
+      "raw_text": "回答: 3\n置信度: 高\n依据: 图中有三个彩色圆形，分别是红色、绿色和蓝色。",
+      "answer": "3",
+      "confidence": "高",
+      "latency_sec": 0.2
+    }
+  ],
+  "discriminative_pairs": [
+    {
+      "task_type": "object_color",
+      "case_a": "synthetic_red_block",
+      "case_b": "synthetic_blue_block",
+      "raw_text_a": "回答: 有\n置信度: 高\n依据: 图像中有一个红色的方块，位于画面的左中部。",
+      "raw_text_b": "回答: 没有\n置信度: 中\n依据: 图片中只有一个蓝色的方块，没有红色的方块。",
+      "answers_differ": true
+    },
+    {
+      "task_type": "scene_pose",
+      "case_a": "real_gripper_tip_left",
+      "case_b": "real_gripper_tip_right",
+      "raw_text_a": "回答: 左边\n置信度: 高\n依据: 橙色机械爪的尖端大致在画面的左边。",
+      "raw_text_b": "回答: 右边\n置信度: 高\n依据: 机械爪的尖端大致在画面的右边",
+      "answers_differ": true
+    },
+    {
+      "task_type": "counting",
+      "case_a": "synthetic_count_1",
+      "case_b": "synthetic_count_3",
+      "raw_text_a": "回答: 1\n置信度: 高\n依据: 图像中只有一个红色圆形。",
+      "raw_text_b": "回答: 3\n置信度: 高\n依据: 图中有三个彩色圆形，分别是红色、绿色和蓝色。",
+      "answers_differ": true
+    }
+  ]
+}

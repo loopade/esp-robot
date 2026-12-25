@@ -1,0 +1,439 @@
+{
+  "schema": "esp_twin_scene_v1",
+  "note": "多房间仿真探索场景（主卧+客厅两室一厅布局），2026-12-24 新建，独立于任务T的 scene_mobility.json。本场景是仿真探索用的假设布局，不是任何真实房屋的测绘数据，房间尺寸、家具尺寸和位置均为合理假设，不作为真实场景事实，不写入 FACTS.md/GOOSE_ARCHITECTURE.md。家具改用多个基本几何体（长方体/圆柱）拼成的复合刚体（compound，沿用 mjcf.py 已有的 compound 支持），让床/衣柜/沙发/茶几/书架在整体轮廓、高宽比、是否镂空（如书架格、茶几腿）上有明显区分，不是单个纯色长方体占位——这是为了让后续的简化点云/地标建图验证有真实可区分的空间特征，而不是在空房间或单一色块里测出没有信息量的'伪通过'。外部现成家具资产（mujoco_scanned_objects、DragMesh-3）已实际核查但未采用，原因见本目录 .workbuddy/tmp/log_multiroom_2026-12-24.md 的资产调研记录；本场景的多几何体拼接是调研后确认外部资产不适配后的替代方案，不是默认选择。底盘仍保留 world x/y/yaw 自由度（FACTS.md 物理契约），camera/servo/chassis/collision 等数值直接沿用 pc/twin/scene_mobility.json 已验收的同款常量，未重新标定。 [2026-12-25 更新] 家具已从纯几何体拼接（compound box/cylinder）替换为真实网格（Objaverse，CC BY 4.0，经 objaverse 包下载 + trimesh 转换，见各家具 source 字段和 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md 的完整调研记录），碰撞仍为长方体代理。",
+  "floor_z": -2.0,
+  "table": {
+    "pos": [
+      20.0,
+      20.0,
+      -5.0
+    ],
+    "half_size": [
+      0.3,
+      0.3,
+      0.02
+    ],
+    "rgba": [
+      0.5,
+      0.5,
+      0.5,
+      1.0
+    ],
+    "source": "mjcf.py _world_lines 必需字段（table 是硬编码读取，不是 scene 的可选项），本场景不做桌面抓取，占位放在房间范围之外，不参与任何检查"
+  },
+  "robot": {
+    "pos": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "yaw_deg": 0.0,
+    "overview_pos": [
+      2.0,
+      -4.0,
+      5.0
+    ],
+    "overview_xyaxes": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.8,
+      0.6
+    ],
+    "overview_fovy": 55.0,
+    "source": "pos 把 base_link 放在主卧中心、平台 z=0 顶面上（沿用 scene_mobility.json 的 CAD 对齐约定）；overview 相机只给人看，为覆盖两室一厅放大了取景范围，不参与标定"
+  },
+  "camera": {
+    "name": "astra",
+    "calibration": "../calibration/astra_pro_plus_060F.json",
+    "pixel_size_m": [
+      0.0036,
+      0.0027
+    ],
+    "active": "cad",
+    "mounts": {
+      "cad": {
+        "link": "base_link",
+        "pos_m": [
+          -0.0687,
+          -0.0209,
+          -0.1526
+        ],
+        "quat": [
+          0.497827829464863,
+          0.5118044725434286,
+          -0.5018932453568251,
+          -0.48818726361923853
+        ],
+        "source": "沿用 pc/twin/scene_mobility.json 的任务 T 专用 assumed 车载相机位（非手眼标定），本场景只做移动/建图探索，不是标定证据"
+      },
+      "mast": {
+        "link": "base_link",
+        "pos_m": [
+          0.0,
+          -0.02,
+          0.3
+        ],
+        "quat": [
+          0.640856,
+          0.298836,
+          -0.298836,
+          -0.640856
+        ],
+        "source": "提案（未实施），沿用 scene_mobility.json 同款占位"
+      }
+    }
+  },
+  "servo": {
+    "note": "位置伺服 kp/kv 沿用 scene_mobility.json 同款数值，不是本任务重新标定",
+    "joints": {
+      "joint_1": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_1_slave": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_2": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_3": {
+        "kp": 900,
+        "kv": 25,
+        "stall_torque_nm": 1.078
+      },
+      "joint_4": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_5_slave": {
+        "kp": 120,
+        "kv": 4,
+        "stall_torque_nm": 0.1765
+      },
+      "joint_6": {
+        "kp": 250,
+        "kv": 8,
+        "stall_torque_nm": 0.1765
+      }
+    }
+  },
+  "chassis": {
+    "control_period_s": 0.02,
+    "failsafe_ms": 300,
+    "slew_per_tick": 45,
+    "max_duty_per_mille": 850,
+    "v_max_m_s": 0.078,
+    "track_m": 0.13,
+    "deadband": 30,
+    "source": "沿用 scene_mobility.json 的底盘实测常量（V_MAX/TRACK 见 .workbuddy/memory/2026-12-06.md），不是本任务重新标定"
+  },
+  "collision": {
+    "jaw_links": [
+      "夹爪主动齿轮_1",
+      "夹爪从动齿轮_1"
+    ],
+    "note": "沿用 scene_mobility.json 同款夹爪自碰撞豁免设置，本场景不做抓取，仅为复用同一 MJCF 生成管线保留"
+  },
+  "physics": {
+    "timestep": 0.002
+  },
+  "fixture_cameras": [],
+  "platforms": [
+    {
+      "name": "apartment_floor",
+      "pos": [
+        2.0,
+        0.0,
+        -0.05
+      ],
+      "half_size": [
+        4.0,
+        3.0,
+        0.05
+      ],
+      "rgba": [
+        0.55,
+        0.53,
+        0.48,
+        1.0
+      ],
+      "source": "假设布局：单块支撑地面，顶面 z=0 与 base_link 底面对齐（沿用 scene_mobility.json 的平台约定），覆盖 x:[-2,6] y:[-3,3]，完整包住下方 rooms 字段声明的主卧与客厅矩形"
+    }
+  ],
+  "objects": [
+    {
+      "name": "wall_bedroom_living_a",
+      "pos": [
+        1.5,
+        -0.975,
+        0.4
+      ],
+      "half_extent": [
+        0.05,
+        0.525,
+        0.4
+      ],
+      "shape": "box",
+      "static": true,
+      "mass": 5.0,
+      "rgba": [
+        0.86,
+        0.84,
+        0.78,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "source": "假设布局：主卧/客厅隔墙南段，厚0.1m高0.8m，与北段之间留 y∈[-0.45,0.45] 的 0.9m 门洞"
+    },
+    {
+      "name": "wall_bedroom_living_b",
+      "pos": [
+        1.5,
+        0.975,
+        0.4
+      ],
+      "half_extent": [
+        0.05,
+        0.525,
+        0.4
+      ],
+      "shape": "box",
+      "static": true,
+      "mass": 5.0,
+      "rgba": [
+        0.86,
+        0.84,
+        0.78,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "source": "假设布局：主卧/客厅隔墙北段，与南段对称，中间留门洞"
+    },
+    {
+      "name": "furn_bed",
+      "shape": "mesh",
+      "pos": [
+        -0.8,
+        -0.5,
+        0.3533217366982655
+      ],
+      "mesh_file": "meshes/furniture/bed.obj",
+      "mesh_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "collision_half_extent": [
+        0.6123896077223566,
+        1.0,
+        0.3533217366982655
+      ],
+      "mass": 35.0,
+      "rgba": [
+        0.8,
+        0.35,
+        0.2,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "static": true,
+      "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    },
+    {
+      "name": "furn_wardrobe",
+      "shape": "mesh",
+      "pos": [
+        1.0,
+        -1.1,
+        0.9
+      ],
+      "mesh_file": "meshes/furniture/wardrobe.obj",
+      "mesh_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "collision_half_extent": [
+        0.9565126764198308,
+        0.22051982596596306,
+        0.9
+      ],
+      "mass": 55.0,
+      "rgba": [
+        0.3,
+        0.18,
+        0.1,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "static": true,
+      "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    },
+    {
+      "name": "furn_sofa",
+      "shape": "mesh",
+      "pos": [
+        4.5,
+        -1.3,
+        0.3033807078878491
+      ],
+      "mesh_file": "meshes/furniture/sofa.obj",
+      "mesh_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "collision_half_extent": [
+        0.7815401167454753,
+        1.0,
+        0.3033807078878491
+      ],
+      "mass": 45.0,
+      "rgba": [
+        0.15,
+        0.45,
+        0.25,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "static": true,
+      "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    },
+    {
+      "name": "furn_coffee_table",
+      "shape": "mesh",
+      "pos": [
+        3.0,
+        1.0,
+        0.22627398574276483
+      ],
+      "mesh_file": "meshes/furniture/coffee_table.obj",
+      "mesh_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "collision_half_extent": [
+        0.33517148861349244,
+        0.6,
+        0.22627398574276483
+      ],
+      "mass": 12.0,
+      "rgba": [
+        0.1,
+        0.55,
+        0.6,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "static": true,
+      "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    },
+    {
+      "name": "furn_bookshelf",
+      "shape": "mesh",
+      "pos": [
+        2.5,
+        2.1,
+        0.9
+      ],
+      "mesh_file": "meshes/furniture/bookcase.obj",
+      "mesh_scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "collision_half_extent": [
+        0.33192705266389666,
+        0.30302752554919604,
+        0.9
+      ],
+      "mass": 25.0,
+      "rgba": [
+        0.45,
+        0.15,
+        0.4,
+        1.0
+      ],
+      "friction": [
+        0.9,
+        0.02,
+        0.001
+      ],
+      "static": true,
+      "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    }
+  ],
+  "rooms": {
+    "note": "仅供本场景的验证脚本/日志引用区域边界，mjcf.py 不读取这个字段，不影响 MJCF 生成；边界是假设布局，不是测绘数据。门洞中心在 (1.5, 0)。",
+    "bedroom": {
+      "label": "主卧",
+      "x": [
+        -1.5,
+        1.5
+      ],
+      "y": [
+        -1.5,
+        1.5
+      ]
+    },
+    "living_room": {
+      "label": "客厅",
+      "x": [
+        1.5,
+        5.5
+      ],
+      "y": [
+        -2.5,
+        2.5
+      ]
+    },
+    "doorway": {
+      "x": 1.5,
+      "y": [
+        -0.45,
+        0.45
+      ]
+    }
+  },
+  "mobility": {
+    "note": "本场景是任务T mobility 场景之外的新场景，供多房间移动与简化建图/重定位探索用；没有抓取目标（landmark_red 等），家具均为静态障碍/地标候选"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "esp_real_gestures_provenance_v1",
+  "status": "真实人手照片，非合成占位图",
+  "original_dataset": {
+    "name": "HaGRID (HAnd Gesture Recognition Image Dataset)",
+    "authors": ["Alexander Kapitanov", "Andrey Makhlyarchuk", "Karina Kvanchiani"],
+    "original_size": "716GB, 552,992 张 1080p 图",
+    "note": "本任务未下载原始716GB数据集，也未下载其384p采样版的3.49GB zip（cj-mills/hagrid-sample-120k-384p），因为那两者都要求整包下载才能取到单张图；改用下方的parquet重打包版，可逐张取样。"
+  },
+  "actual_download_source": {
+    "huggingface_dataset": "Jayabalambika/hagrid-classification-512p-dataset",
+    "url": "https://huggingface.co/datasets/Jayabalambika/hagrid-classification-512p-dataset",
+    "license": "CC BY-SA 4.0（继承自原始 HaGRID；HuggingFace API 对同源重打包版 cj-mills/hagrid-sample-120k-384p 的 cardData 明确返回 \"license\":\"cc-by-sa-4.0\"，二者为同一批原始图像的不同重打包，未见本库声明过更严格的许可证）",
+    "total_rows": 507050,
+    "labels_full_list": ["call","dislike","fist","four","like","mute","ok","one","palm","peace","peace_inverted","rock","stop","stop_inverted","three","three2","two_up","two_up_inverted"],
+    "download_method": "HuggingFace datasets-server 的 /rows 接口按 (offset,length) 取回单条样本的真实图片签名直链（.jpg），逐张 Invoke-WebRequest 下载；未下载任何 parquet 分片（每片约500MB）或原始 zip（3.49GB）",
+    "retrieved_date": "2026-12-25",
+    "login_required": false
+  },
+  "files": [
+    {"file": "hagrid_fist_1.jpg", "label": "fist", "source_row_idx": 60000},
+    {"file": "hagrid_fist_2.jpg", "label": "fist", "source_row_idx": 60001},
+    {"file": "hagrid_palm_1.jpg", "label": "palm", "source_row_idx": 230000},
+    {"file": "hagrid_palm_2.jpg", "label": "palm", "source_row_idx": 230001},
+    {"file": "hagrid_one_1.jpg", "label": "one", "source_row_idx": 200000},
+    {"file": "hagrid_one_2.jpg", "label": "one", "source_row_idx": 200001},
+    {"file": "hagrid_peace_1.jpg", "label": "peace", "source_row_idx": 260000},
+    {"file": "hagrid_peace_2.jpg", "label": "peace", "source_row_idx": 260001}
+  ],
+  "usage_in_this_repo": "pc/rua_esp/verify_gesture_real.py 读取这些文件，调用 gesture.classify_gesture()（未改动的生产代码路径），fist/palm/one 三类映射到 gesture.py 现成的 open_palm/fist/pointing 三分类问题；peace 不在该三分类范围内，仅作额外探索样本记录开放式回答，不强行归类。",
+  "relation_to_deprecated_synthetic_assets": "pc/rua_esp/vlm_assets/synthetic/gesture_*.png 是此前的简笔画占位图，烧录了 SYNTHETIC PLACEHOLDER 水印，现已降级标注为不代表真实验证结果，保留仅供回归对比；本目录（real_gestures/）是它的真实数据替代。"
+}

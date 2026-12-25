@@ -1,0 +1,102 @@
+{
+  "bed": {
+    "up_axis_assumed": "y",
+    "scale_basis": "length",
+    "target_value_m": 2.0,
+    "origin_convention": "body-origin = bbox 几何中心（与现有 box/compound 家具一致，便于 body pos.z = floor_z + half_height_z）",
+    "scale_factor": 0.006145328567538481,
+    "final_extent_m": [
+      1.2247792154447132,
+      2.0,
+      0.706643473396531
+    ],
+    "final_half_extent_m": [
+      0.6123896077223566,
+      1.0,
+      0.3533217366982655
+    ],
+    "n_verts": 4566,
+    "n_faces": 8761,
+    "file_size_bytes": 307654
+  },
+  "wardrobe": {
+    "up_axis_assumed": "y",
+    "scale_basis": "height",
+    "target_value_m": 1.8,
+    "origin_convention": "body-origin = bbox 几何中心（与现有 box/compound 家具一致，便于 body pos.z = floor_z + half_height_z）",
+    "scale_factor": 0.5252642013274652,
+    "final_extent_m": [
+      1.9130253528396617,
+      0.4410396519319261,
+      1.8
+    ],
+    "final_half_extent_m": [
+      0.9565126764198308,
+      0.22051982596596306,
+      0.9
+    ],
+    "n_verts": 270,
+    "n_faces": 366,
+    "file_size_bytes": 14607
+  },
+  "sofa": {
+    "up_axis_assumed": "y",
+    "scale_basis": "length",
+    "target_value_m": 2.0,
+    "origin_convention": "body-origin = bbox 几何中心（与现有 box/compound 家具一致，便于 body pos.z = floor_z + half_height_z）",
+    "scale_factor": 0.028576482403988808,
+    "final_extent_m": [
+      1.5630802334909506,
+      2.0,
+      0.6067614157756982
+    ],
+    "final_half_extent_m": [
+      0.7815401167454753,
+      1.0,
+      0.3033807078878491
+    ],
+    "n_verts": 10797,
+    "n_faces": 20000,
+    "file_size_bytes": 728531
+  },
+  "bookcase": {
+    "up_axis_assumed": "y",
+    "scale_basis": "height",
+    "target_value_m": 1.8,
+    "origin_convention": "body-origin = bbox 几何中心（与现有 box/compound 家具一致，便于 body pos.z = floor_z + half_height_z）",
+    "scale_factor": 1.651376071037795,
+    "final_extent_m": [
+      0.6638541053277933,
+      0.6060550510983921,
+      1.8
+    ],
+    "final_half_extent_m": [
+      0.33192705266389666,
+      0.30302752554919604,
+      0.9
+    ],
+    "n_verts": 14132,
+    "n_faces": 20000,
+    "file_size_bytes": 871840
+  },
+  "coffee_table": {
+    "up_axis_assumed": "y",
+    "scale_basis": "length",
+    "target_value_m": 1.2,
+    "origin_convention": "body-origin = bbox 几何中心（与现有 box/compound 家具一致，便于 body pos.z = floor_z + half_height_z）",
+    "scale_factor": 0.443079048765701,
+    "final_extent_m": [
+      0.6703429772269849,
+      1.2,
+      0.45254797148552967
+    ],
+    "final_half_extent_m": [
+      0.33517148861349244,
+      0.6,
+      0.22627398574276483
+    ],
+    "n_verts": 266,
+    "n_faces": 465,
+    "file_size_bytes": 27316
+  }
+}

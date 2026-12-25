@@ -1,0 +1,64 @@
+{
+  "schema": "esp_gesture_verify_v1",
+  "status_label": "能力层验证/仿真探索，非正式验收；图像为合成占位图，不是真实手部影像",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "n_cases": 3,
+  "n_label_match": 3,
+  "n_discriminative_pairs": 3,
+  "n_discriminative_pass": 3,
+  "cases": [
+    {
+      "expected_label": "open_palm",
+      "image": "gesture_open_palm.png",
+      "gesture_label": "open_palm",
+      "label_match": true,
+      "answer": "张开手掌(open_palm)",
+      "raw_text": "回答: 张开手掌(open_palm)\n置信度: 高\n依据: 图像中显示的是一个手掌完全张开的姿势，没有握拳或指向的迹象。",
+      "confidence": "高",
+      "latency_sec": 0.28
+    },
+    {
+      "expected_label": "fist",
+      "image": "gesture_fist.png",
+      "gesture_label": "fist",
+      "label_match": true,
+      "answer": "握拳(fist)",
+      "raw_text": "回答: 握拳(fist)\n置信度: 高\n依据: 图像中显示的是一个紧握的拳头，没有张开手掌或指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.26
+    },
+    {
+      "expected_label": "pointing",
+      "image": "gesture_pointing.png",
+      "gesture_label": "pointing",
+      "label_match": true,
+      "answer": "指向",
+      "raw_text": "回答: 指向\n置信度: 高\n依据: 图像中有一个指向的手势，手指向上，手掌朝向图像的右侧。",
+      "confidence": "高",
+      "latency_sec": 0.23
+    }
+  ],
+  "discriminative_pairs": [
+    {
+      "pair": [
+        "open_palm",
+        "fist"
+      ],
+      "answers_differ": true
+    },
+    {
+      "pair": [
+        "fist",
+        "pointing"
+      ],
+      "answers_differ": true
+    },
+    {
+      "pair": [
+        "open_palm",
+        "pointing"
+      ],
+      "answers_differ": true
+    }
+  ]
+}

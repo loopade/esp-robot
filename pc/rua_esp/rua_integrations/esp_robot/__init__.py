@@ -19,12 +19,24 @@ from uni_robot_agent.integrations.composition import ToolModule
 from .joints_tools import JointTools, tool_policies as joints_policies
 from .observation_tools import ObservationTools, tool_policies as observation_policies
 
+# 2026-12-25：VLM 判断层（ask_vlm）正式接入 tool_profiles。之前版本的
+# vlm_tools.py 写出了 AskVLMTools 但从未注册、也从未在真实 episode 里跑通
+# （文件内注释自称"脚手架"），决定权留给了项目主人。本次用户明确要求把这个
+# 能力接入框架工具调用链路，并已用 verify_vlm_tools_framework.py 跑通真实
+# EnvironmentService -> EspBackend -> TwinCamera HTTP 链路一次（PASS，见
+# .workbuddy/tmp/vlm_tools_framework/ 的报告与 .workbuddy/tmp/
+# log_real_assets_fix_2026-12-25.md），因此这里正式注册，不再是"写了但没接"。
+from .vlm_tools import AskVLMTools, tool_policies as vlm_policies
+
 # 关节序列工具：本臂位姿不可独立指定、夹爪无开度反馈，抓取轨迹只能走关节角。
 JOINTS_MODULE = ToolModule('joints', lambda session: JointTools(session.episode), joints_policies())
 # 只读观测工具：look(mode) / 点选式 locate(point|box)，语义见 GOOSE_ARCHITECTURE.md 第 6、8.1 节。
 OBSERVATION_MODULE = ToolModule('observation',
                                 lambda session: ObservationTools(session.episode),
                                 observation_policies())
+# VLM 开放式判断工具：ask_vlm，语义见 vlm_tools.py；和 observation 同一资源类
+# （perception，只读、可并行），不会和 look/locate 抢占资源队列。
+VLM_MODULE = ToolModule('ask_vlm', lambda session: AskVLMTools(session.episode), vlm_policies())
 
 
 def validate_cli(args):
@@ -43,7 +55,7 @@ def get_integration_spec():
     spec = build_gripper_spec(name="esp_robot", create_session=create_session,
                               validate_cli=validate_cli,
                               tool_profiles={"direct": (SKILLS_MODULE, OBSERVATION_MODULE,
-                                                        GRIPPER_MODULE, JOINTS_MODULE,
-                                                        EPISODE_MODULE)})
+                                                        VLM_MODULE, GRIPPER_MODULE,
+                                                        JOINTS_MODULE, EPISODE_MODULE)})
     return replace(spec, execution_mode="replanning", allow_automatic_retry=False,
                    debug_modules=())

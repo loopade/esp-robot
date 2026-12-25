@@ -30,11 +30,30 @@ TRACK_GATE_PX = 24.0
 COLOUR_RULES = {
     'red': 'r > g + 40 and r > b + 40 and r > 90',
     'blue': 'b > r + 25 and b > g + 10 and b > 70',
+    # 2026-12-25 新增：pc/twin/scene_apartment.json 五件真实网格家具的识别色
+    # （与各 furn_* 的 rgba*255 完全对应，仅用于本模块的确定性颜色区域候选，
+    # 不代表材质真实颜色——家具本身已是 Objaverse 真实网格，这里的"橙/棕/绿/
+    # 青/紫"只是给 locate(text=) 用的识别辅助色，和 red/blue 同样的定位）。
+    'orange': 'r > g + 60 and r > b + 90 and r > 150',       # furn_bed (204,89,51)
+    'brown': 'r > g + 15 and r > b + 30 and 40 < r < 150',    # furn_wardrobe (76,46,26)
+    'green': 'g > r + 40 and g > b + 30 and g > 70',          # furn_sofa (38,115,64)
+    'teal': 'b > r + 80 and g > r + 60 and b > 120',          # furn_coffee_table (26,140,153)
+    'purple': 'r > g + 40 and b > g + 30 and r > 70 and b > 70',  # furn_bookshelf (115,38,102)
 }
 COLOUR_WORDS = {
     '红色': 'red', '红块': 'red', '红': 'red',
     '蓝色': 'blue', '蓝块': 'blue', '蓝': 'blue',
+    '橙色': 'orange', '橙': 'orange',
+    '棕色': 'brown', '棕': 'brown', '褐色': 'brown',
+    '绿色': 'green', '绿': 'green',
+    '青色': 'teal', '青': 'teal',
+    '紫色': 'purple', '紫': 'purple',
 }
+# 地标文字 -> 识别色的映射（仅用于本次多房间探索；不是家具材质真值，只是复用
+# locate(text=) 的确定性颜色词表机制去识别预设地标，来源见 scene_apartment.json
+# 各 furn_* 的 rgba 字段）。
+LANDMARK_COLOUR = {'furn_bed': 'orange', 'furn_wardrobe': 'brown', 'furn_sofa': 'green',
+                   'furn_coffee_table': 'teal', 'furn_bookshelf': 'purple'}
 CATEGORY_WORDS = {
     '方块': 'block', '立方体': 'block', '立方': 'block',
     '长方体': 'block', '立块': 'block', '盒子': 'block', '块': 'block',
@@ -89,6 +108,16 @@ def colour_mask(rgb, colour):
         return (r > g + 40) & (r > b + 40) & (r > 90)
     if colour == 'blue':
         return (b > r + 25) & (b > g + 10) & (b > 70)
+    if colour == 'orange':
+        return (r > g + 60) & (r > b + 90) & (r > 150)
+    if colour == 'brown':
+        return (r > g + 15) & (r > b + 30) & (r > 40) & (r < 150)
+    if colour == 'green':
+        return (g > r + 40) & (g > b + 30) & (g > 70)
+    if colour == 'teal':
+        return (b > r + 80) & (g > r + 60) & (b > 120)
+    if colour == 'purple':
+        return (r > g + 40) & (b > g + 30) & (r > 70) & (b > 70)
     raise ValueError('未知颜色 %s' % colour)
 
 

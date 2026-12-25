@@ -117,6 +117,16 @@ class SceneBuilder:
                          % (_escape(key), _escape(os.path.basename(path))))
         for key, rgba in sorted(materials.items()):
             lines.append('    <material name="%s" rgba="%s"/>' % (_escape(key), _vec(rgba, '%.4f')))
+        for obj in self.scene.get('objects', []):
+            if obj.get('shape') != 'mesh':
+                continue
+            mesh_path = obj['mesh_file'] if os.path.isabs(obj['mesh_file']) \
+                else os.path.normpath(os.path.join(HERE, obj['mesh_file']))
+            if not os.path.isfile(mesh_path):
+                raise ValueError('%s: mesh_file 不存在: %s' % (obj['name'], mesh_path))
+            scale = obj.get('mesh_scale', [1.0, 1.0, 1.0])
+            lines.append('    <mesh name="%s_mesh" file="%s" scale="%s"/>'
+                         % (_escape(obj['name']), _escape(mesh_path), _vec(scale, '%.6f')))
         # 地板棋盘：直接照抄 MuJoCo 官方场景（menagerie / humanoid）的预设，不改参数。
         # plane 本身是无限平面，配一张 2d checker + texuniform 就是「无限棋盘」，
         # 所以别人那些画面里并没有铺很多格子，只是一张纹理。
@@ -340,6 +350,29 @@ class SceneBuilder:
             inertia = [obj['mass'] / 12 * (3 * r * r + 4 * h * h)] * 2 + [obj['mass'] * r * r / 2]
             body.append('      <geom type="cylinder" size="%.4f %.4f" rgba="%s" friction="%s" %s/>'
                         % (r, h, rgba, friction, groups))
+        elif obj['shape'] == 'mesh':
+            # 真实网格家具：visual 用网格本身（和机械臂自身 link 的 visual mesh 同一套写法，
+            # group=0 contype=0 conaffinity=0，不参与碰撞，只负责渲染/视觉识别用的真实轮廓）；
+            # collision 用一个盒子代理（和 box/compound 分支同样的做法——此前的纯几何体占位
+            # 版本本来就是拿盒子近似碰撞，这里没有倒退，只是把"看得见的形状"换成了真实网格，
+            # "摸得着的碰撞"仍是工程上常见的盒子代理，两者不是一回事，不能混为一谈）。
+            # 碰撞盒沿用机械臂自身 link 的写法（group=3、低 alpha），默认不渲染、不会盖住
+            # 真实网格的可见外形——如果碰撞盒也用 group=0 同色实心，会和同尺寸的网格完全重叠，
+            # 看上去就和之前的纯盒子占位没有区别，这不是"真实网格"该有的效果。
+            a, b, c = obj['collision_half_extent']
+            inertia = [obj['mass'] / 3 * (b * b + c * c), obj['mass'] / 3 * (a * a + c * c),
+                       obj['mass'] / 3 * (a * a + b * b)]
+            body.append('      <geom type="mesh" mesh="%s_mesh" group="0" contype="0" conaffinity="0" '
+                        'rgba="%s"/>' % (_escape(obj['name']), rgba))
+            body.append('      <geom type="box" size="%s" rgba="0.25 0.45 0.95 0.2" friction="%s" '
+                        'group="3" contype="2" conaffinity="7"%s/>'
+                        % (_vec(obj['collision_half_extent'], '%.4f'), friction,
+                           (' solref="%.4f %.2f"' % tuple(obj['solref'])) if obj.get('solref') else ''))
+            self.notes.append(
+                '%s：真实网格来源 Objaverse（CC BY 4.0，经 objaverse pip 包下载 .glb 再用 trimesh '
+                '转 .obj），但 Objaverse 资产本身不带公制尺度标定，已按常见家具尺寸重新缩放/摆正，'
+                '不是逐一实测；碰撞仍用盒子代理，不是网格精确碰撞；详见 '
+                '.workbuddy/tmp/log_real_assets_fix_2026-12-25.md' % obj['name'])
         elif obj['shape'] == 'soft':
             # 软体：形变由 MuJoCo 的 flex 体单元求解，不是刚性近似。
             # 尺寸 = (count-1)*spacing，所以由 half_extent 反算 spacing；flexcomp 只能

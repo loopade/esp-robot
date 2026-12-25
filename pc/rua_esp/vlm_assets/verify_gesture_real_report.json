@@ -1,0 +1,85 @@
+{
+  "schema": "esp_gesture_verify_real_v1",
+  "status_label": "真实手势照片验证（非合成占位图）；数据来源 HuggingFace Jayabalambika/hagrid-classification-512p-dataset（HaGRID 重打包，CC BY-SA 4.0）；见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md",
+  "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+  "n_main_cases": 6,
+  "n_label_match": 5,
+  "main_cases": [
+    {
+      "expected_label": "open_palm",
+      "image": "hagrid_palm_1.jpg",
+      "gesture_label": "pointing",
+      "label_match": false,
+      "answer": "手指指向(pointing)",
+      "raw_text": "回答: 手指指向(pointing)\n置信度: 高\n依据: 图中人物的手指指向天花板，类似于指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.68
+    },
+    {
+      "expected_label": "open_palm",
+      "image": "hagrid_palm_2.jpg",
+      "gesture_label": "open_palm",
+      "label_match": true,
+      "answer": "手掌张开(open_palm)",
+      "raw_text": "回答: 手掌张开(open_palm)\n置信度: 高\n依据: 图片中可以看到手的五根手指都张开，没有握拳或指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.52
+    },
+    {
+      "expected_label": "fist",
+      "image": "hagrid_fist_1.jpg",
+      "gesture_label": "fist",
+      "label_match": true,
+      "answer": "握拳",
+      "raw_text": "回答: 握拳\n置信度: 高\n依据: 图片中手臂紧握成拳，没有张开手掌或指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.46
+    },
+    {
+      "expected_label": "fist",
+      "image": "hagrid_fist_2.jpg",
+      "gesture_label": "fist",
+      "label_match": true,
+      "answer": "握拳",
+      "raw_text": "回答: 握拳\n置信度: 高\n依据: 图片中手臂上半部分紧握成拳，没有张开手掌或指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.48
+    },
+    {
+      "expected_label": "pointing",
+      "image": "hagrid_one_1.jpg",
+      "gesture_label": "pointing",
+      "label_match": true,
+      "answer": "指向",
+      "raw_text": "回答: 指向\n置信度: 高\n依据: 图中人物的手指指向画面的上方，类似于指向的动作。",
+      "confidence": "高",
+      "latency_sec": 0.45
+    },
+    {
+      "expected_label": "pointing",
+      "image": "hagrid_one_2.jpg",
+      "gesture_label": "pointing",
+      "label_match": true,
+      "answer": "指向",
+      "raw_text": "回答: 指向\n置信度: 高\n依据: 图中人物的手指指向画面右侧，符合指向手势的特征。",
+      "confidence": "高",
+      "latency_sec": 0.45
+    }
+  ],
+  "extra_cases_not_in_taxonomy": [
+    {
+      "tag": "peace(not_in_taxonomy)",
+      "image": "hagrid_peace_1.jpg",
+      "gesture_label_forced_into_3class": "pointing",
+      "answer": "指向",
+      "raw_text": "回答: 指向\n置信度: 高\n依据: 图片中手指指向特定方向，符合指向手势的特征。"
+    },
+    {
+      "tag": "peace(not_in_taxonomy)",
+      "image": "hagrid_peace_2.jpg",
+      "gesture_label_forced_into_3class": null,
+      "answer": "手指交叉（交叉指）",
+      "raw_text": "回答: 手指交叉（交叉指）\n置信度: 中\n依据: 图片中可以看到手指交叉，类似于V字手势，但不是完全张开的手掌，也不是握拳。"
+    }
+  ]
+}
