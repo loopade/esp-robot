@@ -41,6 +41,26 @@ APPROACH_SAMPLES = 9
 LIFT_STEPS = 4
 PATH_INTERPOLATION_SAMPLES = 8
 
+# 近场抓取「表面点→假设几何中心」修正（2026-12-24 诊断，工程假设，非仿真真值）：
+# 本系统目前唯一已标定的抓取目标类别（红色方块，`pc/twin/scene_grounding.json`
+# half_extent≈[0.02,0.007,0.08] m）停靠后，相机固定从机器人前向（base_link 局部
+# +X）一侧观察物体；`observation.py` 按设计忠实报告「表面可见点」（见 G2 的
+# ray_box_error 极小、center_distance 恒不为零的契约），该表面点与物体几何中心
+# 的偏差因此总落在物体沿 +X 半宽附近——两次独立实测互证：`verify_gp.py` 的 G2
+# （外部工位相机）测得 20.03mm，S1/S2（车载相机）实测测得 19.86mm，均与该标定
+# 物体 half_extent_x=0.02m（20mm）吻合，而非观测噪声。诊断过程见
+# `.workbuddy/memory/2026-12-24.md`：
+#   * `.workbuddy/tmp/diag_grasp_radius.py` 证明「移动瞄准点、物体不动」测到的
+#     只是 IK 可达窗口（约 [-15,+10]mm），不是物理抓取容限；
+#   * `.workbuddy/tmp/diag_grasp_radius2.py` 证明「瞄准点不动、物体偏移」时物理
+#     抓取成功窗口约 [-15,+15]mm（X）/[-10,+3]mm（Y），真实偏差 19.86mm 恰好越界。
+# 因此选择在「观测→抓取瞄准」边界做一次性修正，而非改观测算法本身（已证明在
+# 同一可见表面内换算法无法改变这个由视角决定的偏差）。这是只对本项目当前唯一
+# 已标定目标有效的假设修正，不是通用物体形状先验；默认关闭（0.0），仅由调用方
+# 显式传入 ``depth_correction_m`` 才生效，保证既有直接坐标调用（Q 组自测、
+# ``propose_stance`` 等）行为不变。换目标物体或接近方向需要重新诊断/标定。
+ASSUMED_NEAR_FACE_DEPTH_CORRECTION_M = 0.02
+
 
 def _round_list(values, digits=5):
     return [round(float(v), digits) for v in values]
@@ -126,7 +146,7 @@ def _check_interference(waypoints, current_joints_deg, collision_check):
 def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
                pre_grasp_z_m=PRE_GRASP_Z_M, approach_offset_xy_m=APPROACH_OFFSET_XY_M,
                lift_delta_m=LIFT_DELTA_M, jaw_pre=tj.JAW_PRE, jaw_hold=tj.JAW_HOLD,
-               roll_deg=tj.ROLL_DEG):
+               roll_deg=tj.ROLL_DEG, depth_correction_m=0.0):
     """从车身系观测点生成候选抓点与路径，分别检查末端可达性、路径可达性与干涉。
 
     返回字典始终带 ``status`` 与 ``reason``：
@@ -140,6 +160,13 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
     接近路径的预抓点高度固定为已验证的 ``pre_grasp_z_m``（0.300 m），只有
     XY 取观测点 + 偏移；这样观测点 Z 作为抓取高度时，路径与
     ``trajectory.build`` 的已验证几何一致（低 Z 不再把预抓点一起压低）。
+
+    ``depth_correction_m``：默认 0（不生效，行为与改动前完全一致）。非零时把
+    输入点沿 base_link 局部 +X 平移该量，再继续规划——这是
+    ``ASSUMED_NEAR_FACE_DEPTH_CORRECTION_M`` 对应的假设修正入口，只应由明确
+    知道自己在喂「近场表面观测点」且目标是已标定方块类的调用方显式传入；
+    直接给具体坐标的调用（如 Q 组自测、``propose_stance``）不传此参数，行为
+    不受影响。修正后的点与量都记入返回值，不悄悄改写输入。
     """
     try:
         target = np.asarray(point_base, dtype=np.float64)
@@ -149,6 +176,10 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
         return {'schema': SCHEMA, 'status': 'insufficient_evidence',
                 'reason': 'missing_or_invalid_point_base',
                 'target_point_base_m': None, 'candidate_grasp_points': []}
+    observed_point = target.copy()
+    depth_correction_m = float(depth_correction_m)
+    if depth_correction_m:
+        target = target + np.array([depth_correction_m, 0.0, 0.0])
     offset_xy = np.asarray(approach_offset_xy_m, dtype=np.float64)
     pre_z = float(pre_grasp_z_m)
     lift = np.asarray(lift_delta_m, dtype=np.float64)
@@ -160,6 +191,8 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
                    for index in range(1, LIFT_STEPS + 1)]
     result = {
         'schema': SCHEMA,
+        'observed_point_base_m': _round_list(observed_point),
+        'depth_correction_m': depth_correction_m,
         'target_point_base_m': _round_list(target),
         'candidate_grasp_points': [{'mode': 'observed_point_direct',
                                     'point_m': _round_list(target)}],
@@ -215,6 +248,7 @@ def plan_grasp(point_base, *, current_joints_deg=None, collision_check=None,
     else:
         result.update(status='reachable', reason=None)
     return result
+
 
 
 def plan_from_observation(record, **kwargs):

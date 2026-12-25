@@ -983,14 +983,23 @@ def run(workdir=None):
 
             # 仅作回归：沿用停车后 RGB-D 计划，不能证明 RGB 闭环。
             if final_plan.get('status') == 'reachable' and park.get('success') is True:
-                waypoints = _waypoints_from_plan(final_plan)
+                # 抓取瞄准点在表面观测点基础上应用「近场表面点→假设几何中心」修正
+                # （2026-12-24 诊断，见 reachability.ASSUMED_NEAR_FACE_DEPTH_
+                # CORRECTION_M 出处注释）；停靠判定（S1/P3 等）仍只看未修正的
+                # final_plan，不受这个只影响抓取执行的改动影响。
+                grasp_plan = rc.plan_from_observation(
+                    final_obs, current_joints_deg=STOW_DEG, collision_check=oracle,
+                    depth_correction_m=rc.ASSUMED_NEAR_FACE_DEPTH_CORRECTION_M)
+                grasp_plan_ok = grasp_plan.get('status') == 'reachable'
+                active_plan = grasp_plan if grasp_plan_ok else final_plan
+                waypoints = _waypoints_from_plan(active_plan)
                 before = _block_pose(rig)
                 exec_info = _execute_waypoints(rig, waypoints, pregrasp=snapshot)
                 snapshot('after_lift_attempt', rig.twin.capture(include_depth=False)['rgb'])
                 after = _block_pose(rig)
                 lifted = bool(float(after[2] - before[2]) >= 0.10
                               and float(after[2]) > 0.20)
-                point_base = np.asarray(final_plan['target_point_base_m'],
+                point_base = np.asarray(active_plan['target_point_base_m'],
                                         dtype=np.float64)
                 center_base = np.asarray(
                     _block_pose(rig) - np.asarray(rig.base_pose()[0]),
@@ -1004,7 +1013,9 @@ def run(workdir=None):
                     'lifted': lifted,
                     'reason': None if lifted else 'object_not_lifted_at_observed_surface_point',
                     'plan_status': final_plan.get('status'),
-                    'planned_grasp_point_base_m': final_plan.get(
+                    'grasp_plan_depth_correction_applied': grasp_plan_ok,
+                    'raw_observed_point_base_m': final_plan.get('target_point_base_m'),
+                    'planned_grasp_point_base_m': active_plan.get(
                         'target_point_base_m'),
                     'waypoint_count': exec_info['waypoint_count'],
                     'final_joint_error_deg': exec_info['final_error_deg'],
@@ -1016,7 +1027,9 @@ def run(workdir=None):
                         'truth_center_base_m': [round(float(v), 4)
                                                 for v in center_base],
                         'planned_point_minus_center_xy_m': round(xy_offset, 4),
-                        'surface_to_center_note': '可见表面代表点到块中心 XY 距离',
+                        'surface_to_center_note': '修正后抓取瞄准点到块中心 XY 距离'
+                                                  '（已应用近场深度假设修正，非未'
+                                                  '修正的表面观测点）',
                     },
                 }
                 parking_stage = {
