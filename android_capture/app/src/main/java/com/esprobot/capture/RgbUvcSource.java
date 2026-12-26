@@ -10,14 +10,13 @@ import android.util.Log;
 import com.serenegiant.usb.IFrameCallback;
 import com.serenegiant.usb.USBMonitor;
 import com.serenegiant.usb.UVCCamera;
-import com.serenegiant.utils.UVCHelper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Astra Pro Plus 独立 UVC 彩色口（PID_050F），经 libuvc2 取帧并编码 JPEG。 */
+/** Astra Pro Plus 独立 UVC 彩色口（PID_050F），经 UVCCamera 取帧并编码 JPEG。 */
 final class RgbUvcSource {
     private static final String TAG = "RgbUvcSource";
     static final int VID = 0x2BC5;
@@ -31,24 +30,11 @@ final class RgbUvcSource {
     }
 
     private final USBMonitor usbMonitor;
-    private final UVCHelper uvcHelper;
     private final FrameSender sender;
     private final SurfaceTexture surfaceTexture;
     private final Listener listener;
     private final ExecutorService encoder = Executors.newSingleThreadExecutor();
-    private final UVCHelper.UsbDeviceOpenListener openListener = new UVCHelper.UsbDeviceOpenListener() {
-        @Override
-        public void onUsbDeviceOpened(UsbDevice device) {
-            openCamera(device);
-        }
 
-        @Override
-        public void onUsbDeviceOpenFailed(int reason) {
-            listener.onError("UVC 权限/打开失败: " + reason);
-        }
-    };
-
-    private UsbDevice currentDevice;
     private USBMonitor.UsbControlBlock controlBlock;
     private UVCCamera camera;
     private volatile boolean enabled;
@@ -61,7 +47,6 @@ final class RgbUvcSource {
         this.surfaceTexture = surfaceTexture;
         this.sender = sender;
         this.listener = listener;
-        this.uvcHelper = new UVCHelper(context.getApplicationContext());
         this.usbMonitor = new USBMonitor(context.getApplicationContext(), connectListener);
     }
 
@@ -78,7 +63,7 @@ final class RgbUvcSource {
         usbMonitor.register();
         for (UsbDevice d : usbMonitor.getDeviceList()) {
             if (isTarget(d)) {
-                uvcHelper.requestOpenDevice(d, openListener);
+                usbMonitor.openDevice(d);
                 break;
             }
         }
@@ -92,7 +77,6 @@ final class RgbUvcSource {
 
     void shutdown() {
         stop();
-        uvcHelper.shutdown();
         encoder.shutdownNow();
     }
 
@@ -109,9 +93,8 @@ final class RgbUvcSource {
                 @Override
                 public void onAttach(UsbDevice device) {
                     if (isTarget(device)) {
-                        currentDevice = device;
                         if (enabled) {
-                            uvcHelper.requestOpenDevice(device, openListener);
+                            usbMonitor.openDevice(device);
                         }
                         listener.onUsbChanged();
                     }
@@ -121,13 +104,16 @@ final class RgbUvcSource {
                 public void onDettach(UsbDevice device) {
                     if (isTarget(device)) {
                         closeCamera();
-                        currentDevice = null;
                         listener.onUsbChanged();
                     }
                 }
 
                 @Override
-                public void onConnect(UsbDevice device, USBMonitor.UsbControlBlock block, boolean b) {}
+                public void onConnect(UsbDevice device, USBMonitor.UsbControlBlock block, boolean createNew) {
+                    if (isTarget(device) && enabled) {
+                        openCamera(device, block);
+                    }
+                }
 
                 @Override
                 public void onDisconnect(UsbDevice device, USBMonitor.UsbControlBlock block) {
@@ -138,17 +124,20 @@ final class RgbUvcSource {
                 }
 
                 @Override
-                public void onCancel(UsbDevice device) {}
+                public void onCancel(UsbDevice device) {
+                    if (isTarget(device)) {
+                        listener.onError("UVC 权限被拒绝或取消");
+                    }
+                }
             };
 
-    private void openCamera(UsbDevice device) {
+    private void openCamera(UsbDevice device, USBMonitor.UsbControlBlock block) {
         if (!enabled || !isTarget(device)) {
             return;
         }
         closeCamera();
         try {
-            currentDevice = device;
-            controlBlock = usbMonitor.openDevice(device);
+            controlBlock = block;
             camera = new UVCCamera();
             camera.open(controlBlock);
             camera.setPreviewSize(WIDTH, HEIGHT, UVCCamera.FRAME_FORMAT_MJPEG);

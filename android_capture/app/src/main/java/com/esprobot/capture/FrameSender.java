@@ -65,10 +65,8 @@ final class FrameSender {
     void hello(JSONObject info) {
         deviceInfo.set(info);
         try {
-            JSONObject h = header("hello");
-            h.put("device", info);
-            publish(h, new byte[0]);
-        } catch (JSONException e) {
+            publish(header("hello"), info.toString().getBytes("UTF-8"));
+        } catch (Exception e) {
             Log.w(TAG, "hello", e);
         }
     }
@@ -180,8 +178,7 @@ final class FrameSender {
                             h.put("seq", 0);
                             h.put("captured_at_ns", SystemClock.elapsedRealtimeNanos());
                             h.put("wall_clock_ms", System.currentTimeMillis());
-                            h.put("device", info);
-                            out.write(CaptureProtocol.frame(h, new byte[0]));
+                            out.write(CaptureProtocol.frame(h, info.toString().getBytes("UTF-8")));
                         } catch (JSONException e) {
                             Log.w(TAG, "reconnect hello", e);
                         }

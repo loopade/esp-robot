@@ -28,7 +28,9 @@ if [ ! -f "$SRC/libs/openni2.3.jar" ]; then
 fi
 
 mkdir -p "$APP/libs/arm64-v8a" "$APP/libs/armeabi-v7a" "$APP/src/main/assets/openni"
-cp "$SRC/libs/openni2.3.jar" "$SRC/libs/libuvc2-release.aar" "$APP/libs/"
+# UVC 彩色流使用 Maven Central 的 org.uvccamera:lib:0.0.13（已修复 Android 13+ 广播注册），
+# 不再复制 Orbbec SDK 自带旧版 libuvc2-release.aar。
+cp "$SRC/libs/openni2.3.jar" "$APP/libs/"
 for ABI in arm64-v8a armeabi-v7a; do
   for LIB in libIRUtils.so libOniFile.so libOpenNI2.jni.so libOpenNI2.so liborbbec.so liborbbecusb2.so; do
     cp "$SRC/libs/$ABI/$LIB" "$APP/libs/$ABI/"

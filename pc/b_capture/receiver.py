@@ -122,9 +122,15 @@ class SessionWriter:
         self._last_manifest_write = 0
 
     def set_hello(self, header, payload):
-        self.hello = json.loads(payload.decode('utf-8')) if payload else {}
+        try:
+            body = json.loads(payload.decode('utf-8')) if payload else {}
+        except Exception:
+            body = {}
+        if not isinstance(body, dict) or not body:
+            body = header.get('device') if isinstance(header.get('device'), dict) else {}
+        self.hello = body
         self.stats['hello_session'] = header.get('session_id')
-        self.stats['hello_device'] = self.hello.get('device', {})
+        self.stats['hello_device'] = body
 
     def _depth_mirror(self, header):
         if self.depth_mirror_mode in ('none', 'horizontal'):
@@ -374,6 +380,10 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         writer.stats['reject'] += 1
                         print('[拒绝] %s' % e, flush=True)
                         continue
+                    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as e:
+                        print('[接收] 连接中断（继续等待重连）: %s' % e, flush=True)
+                        writer._write_manifest()
+                        break
                     if msg is None:
                         break
                     header, payload = msg
@@ -385,9 +395,10 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                     if kind == 'hello':
                         writer.set_hello(header, payload)
                         print('[会话] %s  device=%s' % (
-                            header.get('session_id'), writer.hello.get('device')), flush=True)
+                            header.get('session_id'), writer.stats.get('hello_device')), flush=True)
                         continue
                     if kind == 'bye':
+                        writer._write_manifest()
                         break
                     if kind == 'telemetry':
                         writer.write_telemetry(header, payload)

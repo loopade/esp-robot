@@ -15,6 +15,7 @@
 | OTG 直连已由项目主人确认在旧 demo 取流中可用（2026-12-26）；单口 Host、相机供电、手机充电并发仍须分别实测 | 项目主人确认；`GOOSE_ARCHITECTURE.md` 第 4 节第 5 步 |
 | 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.png` + `frames/*.npy`（float32 米），逐帧 `rgb_sha256`，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
 | 无安装外参独立验证前，不得发布实机车身三维点；观测时效自采集时刻起算，设备时钟与手机单调时钟不能直接相减 | `FACTS.md`「只读观测」、`GOOSE_ARCHITECTURE.md` 第 6 节 |
+| Android 16 实机兼容：`TextureView` 不可设 `android:background`；UVC 库须在 Android 13+ 广播注册时声明 `RECEIVER_NOT_EXPORTED`，故采用 `org.uvccamera:lib:0.0.13` 而非 Orbbec SDK 自带 `libuvc2-release.aar`（targetSdk 26 旧代码） | S22+ 真机 logcat 核验；Maven Central `org.uvccamera:lib:0.0.13` 源码 |
 
 ## 协议 esp_bcapture_v1
 
@@ -47,7 +48,7 @@ Android 侧持有 `WifiManager.MulticastLock`（`CHANGE_WIFI_MULTICAST_STATE` �
 
 需要 JDK 17、Android SDK platform 35 + build-tools、Gradle 8.13。源码在 `android_capture/`。
 本机已有 `A:\Android\SDK`（含 `platforms\android-35`、`build-tools\35.0.1`、`platform-tools\adb.exe` 35.0.2），`platform-tools` 已加入用户 PATH；**不要重复下载 Android SDK**。JDK 17 与 Gradle 8.13 在 `.workbuddy/tmp/b-prep/toolchain`。
-厂商库不入库，构建前复制一次：
+Orbbec 厂商库不入库，构建前复制一次；UVC 彩色流由 Gradle 从 Maven Central 解析 `org.uvccamera:lib:0.0.13`（不复制旧 `libuvc2-release.aar`）：
 
 ```bash
 cd android_capture
@@ -86,11 +87,13 @@ pc/b_capture/start_capture.bat
 
 ### 前置：硬件与供电记录（架构第 4 节第 1 步）
 - [ ] 相机铭牌、固件 `RD2510`、VID/PID `0x2BC5:0x060F / 0x050F`、uid 实测记录
-- [ ] S22+ 型号、Android 版本、ABI、adb 连接方式与地址
+- [x] S22+ 型号、Android 版本、ABI、adb 连接方式与地址：SM-S9060 / Android 16 / arm64-v8a / USB adb `RFCT20EFN7D` / Wi-Fi `192.168.0.98`（PC `192.168.0.100`）（真机 adb 核验）
 - [ ] 线材、OTG/HUB 型号、供电拓扑（单口 Host、相机供电、手机充电分别实测）
 
 ### B1：RGB 采集、无线传输、PC 录制回放
-- [ ] 先启 PC 接收端再开手机 App，手机自动显示「已发现 PC」并填对地址；PC 打印「手机自报」；手填兜底路径可用
+- [x] 先启 PC 接收端再开手机 App，手机自动显示「已发现 PC」并填对地址；PC 打印「手机自报」（真机核验）
+- [x] TCP 8898 连接、`hello` 设备信息解析、telemetry 与正常 `bye` 收尾写 `manifest.json` / `telemetry.jsonl`（真机核验，无相机帧）
+- [ ] 手填兜底地址路径可用
 - [ ] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；确认红蓝色正常（若反色勾选 UV 互换）
 - [ ] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 校验通过
 - [ ] `ReplayFrameSource` 打开该会话，`ObservationUnit.look('rgb')` 与 `locate(point)` 返回 `2d_only`，不报三维点

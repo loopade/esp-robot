@@ -43,5 +43,7 @@ dependencies {
     // 由 scripts/setup_vendor.sh 从 Orbbec OpenNI 2.3.0.85 Android SDK 复制，
     // 厂商二进制不入库（GOOSE_ARCHITECTURE.md 第 6 节）。
     implementation files('libs/openni2.3.jar')
-    implementation files('libs/libuvc2-release.aar')
+    // 维护版 UVCCamera 已修复 Android 13+ 广播注册 RECEIVER_NOT_EXPORTED 要求；
+    // Orbbec SDK 自带 libuvc2-release.aar 为 targetSdk 26 旧代码，在 Android 16 上崩溃。
+    implementation 'org.uvccamera:lib:0.0.13'
 }
