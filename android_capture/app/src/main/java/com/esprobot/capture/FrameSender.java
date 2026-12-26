@@ -257,6 +257,9 @@ final class FrameSender {
             }
         } catch (IOException e) {
             if (running) Log.w(TAG, "command read", e);
+        } finally {
+            // 对端/读线程断开时主动关闭 socket，使 writeLoop 的下一次 flush 抛异常并进入重连。
+            try { current.close(); } catch (IOException ignored) {}
         }
     }
 }

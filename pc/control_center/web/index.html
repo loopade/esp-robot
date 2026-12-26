@@ -39,7 +39,6 @@ input,select{background:#0c1720;color:white;padding:10px;border:1px solid #28405
     <img id="cam" alt="机器人视角" style="display:none;width:100%;max-width:640px;height:auto">
   </div>
   <div class="arm-options">
-    <button id="capStart">开始采集</button><button id="capStop">停止采集</button>
     <span class="status" id="capState">采集端未连接</span>
   </div>
   <p class="status" id="capMeta">采集链路只读，不发包控制底盘；急停只停设备，采集继续记录现场。</p>
@@ -114,35 +113,20 @@ addEventListener('blur',()=>{if(act)end()});
 addEventListener('pagehide',end);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)end()});
 
-/* ---------- 机器人视角：只读预览与远程启停 ---------- */
-let capBusy=false;
-async function captureControl(action){
-  if(capBusy)return;
-  capBusy=true;
-  const r=await fetch('/api/capture/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).then(x=>x.json()).catch(()=>null);
-  capBusy=false;
-  if(!r||!r.ok){$('capState').textContent='采集控制失败：'+((r&&r.error)||'接收端未就绪');return}
-  $('capState').textContent=action==='start'?'已请求手机开始采集':'已请求手机停止采集';
-}
-$('capStart').onclick=()=>captureControl('start');
-$('capStop').onclick=()=>captureControl('stop');
+/* ---------- 机器人视角：只读自动预览 ---------- */
 async function refreshCapture(){
   const s=await fetch('/api/capture/status').then(r=>r.json()).catch(()=>null);
   if(!s||!s.available){
     $('cam').style.display='none';$('camHint').style.display='';
     $('camHint').textContent='等待 PC 采集接收端（start_capture.bat）';
     $('capState').textContent='采集端未连接';
-    $('capStart').disabled=true;$('capStop').disabled=true;
     return;
   }
   $('camHint').style.display=s.preview_available?'none':'';
   $('camHint').textContent=s.connected?'等待手机出帧':'等待手机 App 连接 PC';
   $('cam').style.display=s.preview_available?'':'none';
   if(s.preview_available)$('cam').src='/api/capture/preview.jpg?t='+Date.now();
-  const ready=s.connected&&s.remote_control;
-  $('capState').textContent=!s.connected?'手机未连接':(!s.remote_control?'手机不支持远程启停':(s.capture_active?'采集中':'已连接，等待开始'));
-  $('capStart').disabled=!ready||!!s.capture_active;
-  $('capStop').disabled=!ready||!s.capture_active;
+  $('capState').textContent=!s.connected?'手机未连接':(s.capture_active?'采集中':'手机已连接，等待出帧');
   $('capMeta').textContent='帧数 '+(s.frames||0)+' · 会话 '+(s.session_id||'--')
     +' · 画面延迟 '+(s.latest_age_ms==null?'--':s.latest_age_ms+' ms')
     +' · 采集只读，不参与底盘控制权';

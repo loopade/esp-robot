@@ -12,13 +12,8 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.text.TextUtils;
 import android.util.Log;
 import android.view.TextureView;
-import android.view.View;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -31,18 +26,17 @@ import java.util.Locale;
 import java.util.Timer;
 import java.util.TimerTask;
 
-/** 第一版仅采集与无线发送；不做手机推理、导航或运动控制。 */
+/**
+ * 零参数自动采集：自动发现 PC、自动连接、自动 RGB-D 双流采集并推流。
+ * 深度镜像与 UV 顺序按项目实测契约固定，不在界面暴露配置。
+ * 仅采集与无线发送；不做手机推理、导航或运动控制。
+ */
 public class CaptureActivity extends Activity {
     private static final String TAG = "CaptureActivity";
     private static final int DEFAULT_PORT = 8898;
+    private static final String DEPTH_MIRROR = "horizontal";
     private static final int REQ_CAMERA = 1;
 
-    private EditText hostEdit;
-    private EditText portEdit;
-    private EditText mirrorEdit;
-    private CheckBox depthCheck;
-    private CheckBox swapCheck;
-    private Button startButton;
     private TextView statusView;
     private TextureView previewView;
 
@@ -73,30 +67,13 @@ public class CaptureActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_capture);
-        hostEdit = findViewById(R.id.pcHost);
-        portEdit = findViewById(R.id.pcPort);
-        mirrorEdit = findViewById(R.id.depthMirror);
-        depthCheck = findViewById(R.id.enableDepth);
-        swapCheck = findViewById(R.id.swapUv);
-        startButton = findViewById(R.id.startStop);
         statusView = findViewById(R.id.status);
         previewView = findViewById(R.id.preview);
         previewView.setKeepScreenOn(true);
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        startButton.setOnClickListener(v -> {
-            if (rgb == null && depth == null) {
-                startCapture();
-            } else {
-                stopCapture();
-            }
-        });
         discovery = new Discovery(this, (host, port) -> runOnUiThread(() -> {
-            if (sender == null) {
-                hostEdit.setText(host);
-                portEdit.setText(String.valueOf(port));
-                connectSender(host, port);
-                statusView.setText("已发现 PC " + host + ":" + port + "，等待 PC 开始采集");
-            }
+            connectSender(host, port);
+            startCapture();
         }));
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
@@ -107,8 +84,11 @@ public class CaptureActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == REQ_CAMERA) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            statusView.setText(granted ? "相机权限已授予，等待 PC 开始采集"
+            statusView.setText(granted ? "相机权限已授予，等待 PC 自动发现…"
                     : "缺少相机权限：Android 11+ 访问 UVC 设备必须允许相机权限");
+            if (granted) {
+                startCapture();
+            }
         }
     }
 
@@ -142,26 +122,14 @@ public class CaptureActivity extends Activity {
     }
 
     private void startCapture() {
-        String host = hostEdit.getText().toString().trim();
-        if (TextUtils.isEmpty(host)) {
-            Toast.makeText(this, "请填写 PC 局域网 IP", Toast.LENGTH_SHORT).show();
+        if (rgb != null || depth != null || sender == null) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            statusView.setText("等待相机权限授予…");
             return;
         }
-        int port;
-        try {
-            port = Integer.parseInt(portEdit.getText().toString().trim());
-        } catch (NumberFormatException e) {
-            Toast.makeText(this, "端口无效", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        connectSender(host, port);
-        String mirrorRaw = mirrorEdit.getText().toString().trim().toLowerCase(Locale.ROOT);
-        final String mirror = mirrorRaw.equals("none") || mirrorRaw.equals("horizontal")
-                ? mirrorRaw : "unknown";
-        if (rgb != null || depth != null) return;
-        String sessionId = "b-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        sender.resetSession(sessionId, deviceInfo());
         startedAtNs = SystemClock.elapsedRealtimeNanos();
+        lastRgbFrames = 0;
+        lastDepthFrames = 0;
 
         SurfaceTexture surface = previewView.getSurfaceTexture();
         if (surface == null) {
@@ -169,7 +137,7 @@ public class CaptureActivity extends Activity {
                 @Override
                 public void onSurfaceTextureAvailable(SurfaceTexture s, int w, int h) {
                     if (rgb == null && depth == null) {
-                        createSources(s, mirror);
+                        createSources(s);
                     }
                 }
                 @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s, int w, int h) {}
@@ -177,28 +145,23 @@ public class CaptureActivity extends Activity {
                 @Override public void onSurfaceTextureUpdated(SurfaceTexture s) {}
             });
         } else {
-            createSources(surface, mirror);
+            createSources(surface);
         }
-        startButton.setText("停止采集");
         telemetryTimer = new Timer("telemetry", true);
         telemetryTimer.scheduleAtFixedRate(new TimerTask() {
             @Override public void run() { runOnUiThread(CaptureActivity.this::refreshStatus); }
         }, 1000, 1000);
     }
 
-    private void createSources(SurfaceTexture surface, String mirror) {
+    private void createSources(SurfaceTexture surface) {
         SourceListener listener = new SourceListener();
         rgb = new RgbUvcSource(this, surface, sender, listener);
-        rgb.setDepthMirror(mirror);
-        rgb.setYuvSwap(swapCheck.isChecked());
+        rgb.setDepthMirror(DEPTH_MIRROR);
+        rgb.setYuvSwap(false);
         rgb.start();
-        if (depthCheck.isChecked()) {
-            depth = new DepthOniSource(this, sender, listener);
-            depth.setDepthMirror(mirror);
-            depth.start();
-        } else {
-            Toast.makeText(this, "B1 模式：仅 RGB 采集", Toast.LENGTH_SHORT).show();
-        }
+        depth = new DepthOniSource(this, sender, listener);
+        depth.setDepthMirror(DEPTH_MIRROR);
+        depth.start();
         // 源创建完成后再更新一次 hello，使 PC 网页的 capture_active 反映真实采集状态
         sender.hello(deviceInfo());
     }
@@ -216,12 +179,9 @@ public class CaptureActivity extends Activity {
             rgb.shutdown();
             rgb = null;
         }
-        if (startButton != null) {
-            startButton.setText("开始采集");
-        }
         if (sender != null) {
             sender.hello(deviceInfo());
-            statusView.setText("已连接 " + sender.status() + "，等待 PC 开始采集");
+            statusView.setText("已连接 " + sender.status());
         }
     }
 
@@ -231,9 +191,9 @@ public class CaptureActivity extends Activity {
             o.put("phone", Build.MODEL);
             o.put("android", Build.VERSION.RELEASE);
             o.put("abi", Build.SUPPORTED_ABIS[0]);
-            o.put("app", "esp_robot_capture 0.2.0");
-            o.put("mode", depthCheck.isChecked() ? "rgbd" : "rgb");
-            o.put("depth_mirror", mirrorEdit.getText().toString().trim().toLowerCase(Locale.ROOT));
+            o.put("app", "esp_robot_capture 0.3.0");
+            o.put("mode", "rgbd");
+            o.put("depth_mirror", DEPTH_MIRROR);
             o.put("remote_control", true);
             o.put("capture_active", rgb != null || depth != null);
         } catch (JSONException e) {
@@ -250,7 +210,7 @@ public class CaptureActivity extends Activity {
         long depthFrames = depth == null ? 0 : depth.frames();
         double sec = Math.max(0.001, (SystemClock.elapsedRealtimeNanos() - startedAtNs) / 1e9);
         if (rgb == null && depth == null) {
-            statusView.setText("已连接 " + sender.status() + "，等待 PC 开始采集");
+            statusView.setText("等待相机就绪… " + sender.status());
             return;
         }
         JSONObject telemetry = new JSONObject();
