@@ -237,7 +237,7 @@ def check_remote_control(base):
             for _ in range(50):
                 code, body = http_req(preview_port, '/api/status')
                 st = json.loads(body)
-                if st['preview_available']:
+                if st['preview_available'] and st['frames'] >= 1:
                     break
                 time.sleep(0.02)
             assert st['preview_available'] and st['capture_active'] and st['frames'] >= 1, st
@@ -298,6 +298,31 @@ def check_nearest_pairing(base):
     assert stats['pair_timeout'] == 0, stats
     print('[PASS] 异步 30fps 深度 + 17fps RGB 双向最近邻有界配对：%d/%d 无超时' % (
         stats['pairs'], stats['rgb_rx']))
+
+
+def check_manifest_io(base):
+    """采集期清单紧凑写、遥测逐行追加；收尾再美化，且回放仍可读。"""
+    out = os.path.join(base, 'manifest-io')
+    w = receiver.SessionWriter(out, receiver.DEFAULT_CALIBRATION)
+    rgb = np.full((480, 640, 3), 128, dtype=np.uint8)
+    dep = np.full((480, 640), 1.0, dtype=np.float32)
+    w.write_pair(rgb, {'captured_at_ns': 3_000_000_000}, dep,
+                 {'captured_at_ns': 3_000_004_000}, pair_delta_s=0.004)
+    w.write_telemetry({'captured_at_ns': 3_000_000_000},
+                      json.dumps({'elapsed_s': 1.0, 'rgb_fps': 17}).encode('utf-8'))
+    w._write_manifest()  # 采集期每 10 帧的紧凑写
+    raw = open(os.path.join(out, 'manifest.json'), 'r', encoding='utf-8').read()
+    assert '\n  "schema"' not in raw, '采集期清单仍按缩进美化写，I/O 过大'
+    assert len(open(os.path.join(out, 'telemetry.jsonl'), 'r', encoding='utf-8').readlines()) == 1
+    w.finish()
+    pretty = open(os.path.join(out, 'manifest.json'), 'r', encoding='utf-8').read()
+    assert '\n  "schema"' in pretty, '收尾清单未美化'
+    assert len(open(os.path.join(out, 'telemetry.jsonl'), 'r', encoding='utf-8').readlines()) == 1
+    unit = observation.ObservationUnit(observation.ReplayFrameSource(out, depth_enabled=True))
+    unit.look('rgbd')
+    frame = unit.last_frame
+    assert frame.depth_m is not None and abs(float(frame.depth_m[240, 320]) - 1.0) < 1e-6
+    print('[PASS] 采集期紧凑清单与遥测增量追加，收尾美化且回放一致')
 
 
 def main():
@@ -374,6 +399,7 @@ def main():
         check_discovery()
         check_remote_control(base)
         check_nearest_pairing(base)
+        check_manifest_io(base)
 
         print('全部软件自测通过；该结果不替代 S22+ 真实设备验收。')
         return 0

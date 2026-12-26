@@ -253,9 +253,11 @@ class SessionWriter:
         values['generation'] = header.get('generation')
         values['pc_received_perf_s'] = time.perf_counter()
         self.telemetry.append(values)
+        with open(os.path.join(self.out_dir, 'telemetry.jsonl'), 'a', encoding='utf-8') as f:
+            f.write(json.dumps(values, ensure_ascii=False) + '\n')
         self.stats['telemetry'] += 1
 
-    def _write_manifest(self):
+    def _write_manifest(self, pretty=False):
         manifest = {
             'schema': SESSION_SCHEMA,
             'session_id': (self.hello or {}).get('session_id')
@@ -273,11 +275,14 @@ class SessionWriter:
             'stats': self.stats,
             'frames': self.frames,
         }
+        # 采集期写紧凑 JSON 降低每 10 帧重写整份清单的磁盘 I/O；收尾时再美化输出。
         with open(os.path.join(self.out_dir, 'manifest.json'), 'w', encoding='utf-8') as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-        with open(os.path.join(self.out_dir, 'telemetry.jsonl'), 'w', encoding='utf-8') as f:
-            for item in self.telemetry:
-                f.write(json.dumps(item, ensure_ascii=False) + '\n')
+            json.dump(manifest, f, ensure_ascii=False, indent=2 if pretty else None,
+                      separators=None if pretty else (',', ':'))
+        if pretty:
+            with open(os.path.join(self.out_dir, 'telemetry.jsonl'), 'w', encoding='utf-8') as f:
+                for item in self.telemetry:
+                    f.write(json.dumps(item, ensure_ascii=False) + '\n')
         if self.tum:
             with open(os.path.join(self.out_dir, 'rgb.txt'), 'w', encoding='ascii') as f:
                 f.writelines(self.tum_rgb_lines)
@@ -294,7 +299,7 @@ class SessionWriter:
                            d['fx'], d['cx'], d['fy'], d['cy']))
 
     def finish(self):
-        self._write_manifest()
+        self._write_manifest(pretty=True)
         return self.stats
 
 
