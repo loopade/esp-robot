@@ -367,6 +367,7 @@ class CaptureBridge:
             w = self.writer
             age_ms = None if self.latest_jpeg is None else int((time.monotonic() - self.latest_at) * 1000)
             return {
+                'available': True,
                 'connected': self.conn is not None,
                 'remote_control': self.remote_control,
                 'capture_active': self.capture_active,

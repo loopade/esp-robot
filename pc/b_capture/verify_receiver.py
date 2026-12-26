@@ -225,6 +225,8 @@ def check_remote_control(base):
                     break
                 time.sleep(0.02)
             assert st['connected'] and st['remote_control'] and not st['capture_active'], st
+            # 控制中心网页按 !s.available 判定「采集端未连接」，接收端必须提供该字段。
+            assert st.get('available') is True, st
 
             code, body = http_req(preview_port, '/api/control', {'action': 'start'})
             assert code == 200, (code, body)
