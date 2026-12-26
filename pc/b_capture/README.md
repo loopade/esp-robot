@@ -1,0 +1,102 @@
+# 任务 B · 机器人视角真实环境采集（S22+ + Astra Pro Plus + PC）
+
+本目录是无线采集链路的 PC 端与操作入口。优先级 P0（项目主人 2026-12-26 调整，见 `GOOSE_ARCHITECTURE.md` 第 7 节）。
+目标：把 S22+ 连接的 Astra Pro Plus 画面录成 `observation.py` 可直接回放的会话，供任务 I 模型评测、F 三维定位、J 建图复用。
+第一版仅采集与无线发送；不做手机模型推理、自动导航与运动控制。
+
+## 已确认的契约（出处）
+
+| 契约 | 出处 |
+|---|---|
+| Astra Pro Plus：VID `0x2BC5`，深度 PID `0x060F`、独立 UVC 彩色 PID `0x050F`；深度 640×480@30、0.6–8 m、±3 mm@1 m、约 2.5 W/峰值 500 mA；彩色 UVC 最高 1920×1080@30 | `ASTRA_CAMERA.md` 第一、二节；Orbbec Astra Pro Plus 产品规格书 V1.2 |
+| 640×480 出厂内参 `calibration_id=astra_pro_plus_060F`，`astra_color` 模式含彩色畸变；1080p 内参未标定，不得用 fx×3 | `pc/calibration/astra_pro_plus_060F.json`、`ASTRA_CAMERA.md` 第三节 |
+| PC 上深度相对彩色水平镜像，必须翻回；深度与彩色无硬件帧同步，按同一时钟域最近邻配对（PC 直连默认 0.02 s） | `ASTRA_CAMERA.md` 第四节、`tools/astra/record_sequence.py`；**Android OpenNI 是否同样镜像待实机核验** |
+| Android 侧已有 OpenNI 2.3.0.85 SDK（含 `openni2.3.jar`、`libuvc2-release.aar`、arm64-v8a/armeabi-v7a 原生库）；S22+ Android 16 曾运行修补版官方 demo，深度/IR/UVC 彩色可分别显示，但双流同时配对、转米、恢复与帧率未验证 | `ASTRA_CAMERA.md` 第五节、`.workbuddy/memory/archive_ASTRA_CAMERA_20261212.md` 第三/六节 |
+| 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.png` + `frames/*.npy`（float32 米），逐帧 `rgb_sha256`，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
+| 无安装外参独立验证前，不得发布实机车身三维点；观测时效自采集时刻起算，设备时钟与手机单调时钟不能直接相减 | `FACTS.md`「只读观测」、`GOOSE_ARCHITECTURE.md` 第 6 节 |
+
+## 协议 esp_bcapture_v1
+
+TCP 单连接（手机为客户端，PC 为服务端，默认端口 **8898**，与现有 8080/8081/8888/8890/8891/8899 不冲突）。每条消息：
+
+```
+magic(4B "ESPB") | header_len(u32 BE) | header(UTF-8 JSON) | payload | crc32(u32 BE, 覆盖 header+payload)
+```
+
+header 必备字段：`schema`、`kind`(hello/rgb/depth/telemetry/bye)、`session_id`、`generation`（USB 代次）、`seq`、`captured_at_ns`（`SystemClock.elapsedRealtimeNanos()`，RGB/深度同域）、`wall_clock_ms`、`payload_len`。
+RGB 帧：`encoding=jpeg`，640×480，附 `calibration_id`、`width/height/stride`、`depth_mirror`。
+深度帧：`encoding=u16le_zlib`，640×480 uint16 毫米经 zlib level 1 无损压缩，附 `depth_units=mm`、`device_clock_ns`（仅记录，不用于配对）、`depth_mirror`。
+`hello` payload 含手机型号、Android 版本、ABI、采集模式；`telemetry` 每秒上报电量、温度、两路帧率、丢弃数与代次。
+
+PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；可选 `--tum` 同时导出 RTAB-Map 格式。
+
+## 构建与一键启动
+
+### 1. 构建工具链（本机已安装在 `.workbuddy/tmp/b-prep/toolchain`，可复用）
+
+需要 JDK 17、Android SDK platform 35 + build-tools 35.0.0、Gradle 8.13。源码在 `android_capture/`。
+厂商库不入库，构建前复制一次：
+
+```bash
+cd android_capture
+ORBBEC_ANDROID_SDK="<OpenNI_2.3.0.85_android 解压目录>" bash scripts/setup_vendor.sh
+# 使用本机已有工具链：
+export JAVA_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/jdk-17.0.2"
+export ANDROID_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/android-sdk"
+./gradlew assembleDebug
+# 产物 android_capture/app/build/outputs/apk/debug/app-debug.apk
+```
+
+### 2. 安装 APK
+
+```bash
+pc/b_capture/install_apk.bat [手机IP:5555]
+```
+USB 连接时省略参数；无线 adb 传 `192.168.0.98:5555`（历史地址，需现场确认）。
+
+### 3. 一键启动 PC 接收
+
+```bash
+pc/b_capture/start_capture.bat
+```
+脚本打印本机局域网 IP 并启动接收端，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
+在手机 Goose Capture 中填入该 IP、端口 8898，选择模式后点「开始采集」。
+
+- B1：不勾选「同时采集 RGB-D」，仅 RGB；录到的会话即可直接供任务 I 开发/留出评测。
+  ```bash
+  python pc/rua_esp/verify_gp.py   # 或按 pc/rua_esp/README.md 用 ReplayFrameSource 打开该会话
+  ```
+- B2：勾选「同时采集 RGB-D」，首次先在手机填 `depth_mirror=unknown`，用 PC `--depth-mirror` 指定纠正；确认 Android 镜像方向后可固定手机设置。
+- 停止：手机点「停止采集」或 PC 按 Ctrl+C；两者都会正常收尾写 `manifest.json`。
+
+软件自测（合成帧，不替代真机）：`python pc/b_capture/verify_receiver.py`。
+
+## 真实设备验证清单（未实测项留空，禁止代填）
+
+### 前置：硬件与供电记录（架构第 4 节第 1 步）
+- [ ] 相机铭牌、固件 `RD2510`、VID/PID `0x2BC5:0x060F / 0x050F`、uid 实测记录
+- [ ] S22+ 型号、Android 版本、ABI、adb 连接方式与地址
+- [ ] 线材、OTG/HUB 型号、供电拓扑（单口 Host、相机供电、手机充电分别实测）
+
+### B1：RGB 采集、无线传输、PC 录制回放
+- [ ] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；确认红蓝色正常（若反色勾选 UV 互换）
+- [ ] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 校验通过
+- [ ] `ReplayFrameSource` 打开该会话，`ObservationUnit.look('rgb')` 与 `locate(point)` 返回 `2d_only`，不报三维点
+- [ ] 实测成对（此处为 RGB）帧率、端到端延迟 P50/P95、丢帧数、Wi-Fi 续令间隔（记录，不预设达标）
+
+### B2：RGB-D 同时采集、时间关联、无损深度
+- [ ] 两路同时打开并出帧；`generation` 与 `seq` 递增正常
+- [ ] 深度转米核对：尺量两个不同距离平面（0.7 m、1.2 m）并按出厂内参反投，误差与 PC 直连对照（见 `ASTRA_CAMERA.md` 第四节）
+- [ ] 移动前景时 RGB 与深度边缘对应；确认 Android 深度是否水平镜像（与 PC `capture.py` 同场景对照）
+- [ ] 配对误差分布、有效深度比例、无效值（0）比例；`pair_timeout` 计数
+- [ ] 深度文件为 uint16 毫米→float32 米的精确无损转换（抽样比对原始压缩流）
+
+### B3：连续运行、USB 恢复、供电与遥测关联
+- [ ] 先插后开、先开后插、拒绝授权、拔出再插、旋屏、退后台各至少一次；拔出释放两路句柄且 `generation` 递增
+- [ ] 前台连续运行 30 分钟、5 次重插；记录配对帧率、端点延迟 P50/P95、过期丢帧、温度、耗电、Wi-Fi 续令间隔
+- [ ] 电机停止与运行时各测一次是否掉 USB；单 USB-C 口 Host / 相机供电 / 手机充电三项分别实测
+- [ ] `telemetry.jsonl` 与帧时间轴、底盘/臂网关遥测（如同时录制）关联核对
+
+### 安全边界
+- [ ] 移动采集不启用手机推理、自动导航与运动控制；若机器人同时移动，遵守 `CONTROL_BASELINE.md`、`STOP_BEHAVIOR.md` 与 `GOOSE_ARCHITECTURE.md` 第 3.3 节，保留人工急停与断能方式
+- [ ] 大录像与厂商库不入库；会话放 `.workbuddy/tmp/b_sessions/`，按架构第 6 节另管长期留存

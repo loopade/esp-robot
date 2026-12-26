@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.esprobot.capture'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.esprobot.capture'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            // 首版用调试签名安装，便于现场重编；不内置厂商签名密钥。
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['libs']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // 由 scripts/setup_vendor.sh 从 Orbbec OpenNI 2.3.0.85 Android SDK 复制，
+    // 厂商二进制不入库（GOOSE_ARCHITECTURE.md 第 6 节）。
+    implementation files('libs/openni2.3.jar')
+    implementation files('libs/libuvc2-release.aar')
+}

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="horizontal"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="12dp">
+
+    <TextureView
+        android:id="@+id/preview"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="3"
+        android:background="#222222" />
+
+    <LinearLayout
+        android:orientation="vertical"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="2"
+        android:paddingLeft="12dp">
+
+        <TextView android:text="PC 局域网 IP" android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <EditText android:id="@+id/pcHost" android:hint="192.168.x.x"
+            android:inputType="text" android:singleLine="true"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:text="PC 端口" android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <EditText android:id="@+id/pcPort" android:text="8898"
+            android:inputType="number" android:singleLine="true"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:text="Android 深度镜像 (unknown/none/horizontal)"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <EditText android:id="@+id/depthMirror" android:text="unknown"
+            android:inputType="text" android:singleLine="true"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <CheckBox android:id="@+id/enableDepth" android:text="B2: 同时采集 RGB-D 深度流"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <CheckBox android:id="@+id/swapUv" android:text="UVC 色度 UV 互换（红蓝反色时勾选）"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <Button android:id="@+id/startStop" android:text="开始采集"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView android:id="@+id/status" android:text="未启动"
+            android:textSize="14sp" android:fontFamily="monospace"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" />
+    </LinearLayout>
+</LinearLayout>

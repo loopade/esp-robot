@@ -92,6 +92,8 @@
 
 ## 五、Android 端
 
-手机（Android 16）经无线 adb（`192.168.0.98`）部署 Orbbec 官方 OpenNI demo。官方 demo 的 DepthReaderPoll 崩溃，因 APK 内 `orbbec.ini` 为 `OutputFormat=102`/`Resolution=17`；已修补重签为 `OutputFormat=100`/`Resolution=1`，安装包 `astra-android\Samples_patched-aligned-debugSigned.apk`（调试签名，不能被官方包覆盖）。IR 流与 UVC 彩色流正常。（出处：2026-11-27）
+手机（Android 16）经无线 adb（`192.168.0.98`）部署 Orbbec 官方 OpenNI demo。官方 demo 的 DepthReaderPoll 崩溃，因 APK 内 `orbbec.ini` 为 `OutputFormat=102`/`Resolution=17`；修补重签包 `astra-android\Samples_patched-aligned-debugSigned.apk`（调试签名，不能被官方包覆盖）实际仅改到 `OutputFormat=100`，`[Depth] Resolution=17`（640×400）因 CRLF 未替换。IR 流与 UVC 彩色流正常。（出处：2026-11-27 部署记录；2026-12-26 解包核验旧目录 `C:/Users/ming8/WorkBuddy/2026-11-22-12-19-03/astra-android/`）
+
+任务 B 的最小采集 APK 见 `android_capture/`（OpenNI 2.3.0.85 Android SDK + `libuvc2-release.aar`，显式选择 640×480 `DEPTH_1_MM`，`assets/openni/orbbec.ini` 已修补为 `OutputFormat=100`/`Resolution=1`）；构建、回放接口与真机验收清单见 `pc/b_capture/README.md`。
 
 任务 B「双流」当前只证明：深度流可显示、IR 与 UVC 彩色可分别显示、彩色枚举为 PID_050F。**尚缺**同一时间轴成对帧、深度转米与边缘对应、帧率/时间戳/格式实测、插拔恢复、前台连续运行——补齐前任务 B 记「部分完成」，实机三维融合不启动，定位算法可先用 PC 录制数据开发。

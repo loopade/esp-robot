@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Astra Pro Plus 深度口 PID_060F -->
+    <usb-device vendor-id="11205" product-id="1551" />
+    <!-- Astra Pro Plus 独立 UVC 彩色口 PID_050F -->
+    <usb-device vendor-id="11205" product-id="1295" />
+</resources>

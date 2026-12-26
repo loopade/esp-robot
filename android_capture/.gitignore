@@ -1,0 +1,8 @@
+# 厂商二进制库（由 scripts/setup_vendor.sh 从 Orbbec SDK 复制）
+/app/libs/
+# 本机 Android SDK 路径
+local.properties
+# Gradle 构建产物
+.gradle/
+build/
+/app/build/
