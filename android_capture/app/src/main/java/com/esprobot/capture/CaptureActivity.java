@@ -184,6 +184,8 @@ public class CaptureActivity extends Activity {
         } else {
             Toast.makeText(this, "B1 模式：仅 RGB 采集", Toast.LENGTH_SHORT).show();
         }
+        // 源创建完成后再更新一次 hello，使 PC 网页的 capture_active 反映真实采集状态
+        sender.hello(deviceInfo());
     }
 
     private void stopCapture() {
