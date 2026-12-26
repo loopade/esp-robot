@@ -527,19 +527,27 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
             conn.settimeout(0.2)
             bridge.set_conn(conn)
             pending_rgb = None  # (arrival_perf_s, ns, header, rgb)
-            pending_depth = None  # (arrival_perf_s, ns, header, depth)
+            depth_cache = []  # 最近到达的深度帧，按 captured_at_ns 做有界最近邻配对
             expiry_s = max(0.08, pair_tolerance * 3)
+            tol_ns = pair_tolerance * 1e9
+
+            def nearest_depth(ns):
+                best = None
+                for i, item in enumerate(depth_cache):
+                    delta = abs(item[1] - ns)
+                    if best is None or delta < best[0]:
+                        best = (delta, i, item)
+                return best if (best is not None and best[0] <= tol_ns) else None
 
             def flush_expired():
-                nonlocal pending_rgb, pending_depth
+                nonlocal pending_rgb
                 now = time.perf_counter()
                 if pending_rgb is not None and now - pending_rgb[0] > expiry_s:
                     _, _, rh, rgb = pending_rgb
                     W().stats['pair_timeout'] += 1
                     W().write_pair(rgb, rh, None, None, reason='pair_timeout')
                     pending_rgb = None
-                if pending_depth is not None and now - pending_depth[0] > expiry_s:
-                    pending_depth = None
+                depth_cache[:] = [d for d in depth_cache if now - d[0] <= expiry_s]
 
             try:
                 while not stop_event.is_set():
@@ -610,17 +618,12 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                             W().write_pair(rgb, header, None, None,
                                            reason='depth_not_recorded')
                         else:
-                            if pending_depth is not None:
-                                _, dns, dh, dep = pending_depth
-                                if abs(dns - ns) <= pair_tolerance * 1e9:
-                                    W().write_pair(rgb, header, dep, dh,
-                                                   pair_delta_s=abs(dns - ns) / 1e9)
-                                    pending_depth = None
-                                    continue
-                                W().stats['pair_timeout'] += 1
-                                W().write_pair(rgb, header, None, None,
-                                               reason='pair_timeout')
-                                pending_depth = None
+                            hit = nearest_depth(ns)
+                            if hit is not None:
+                                delta, idx, (_, dns, dh, dep) = hit
+                                depth_cache.pop(idx)
+                                W().write_pair(rgb, header, dep, dh,
+                                               pair_delta_s=delta / 1e9)
                             else:
                                 pending_rgb = (arrival, ns, header, rgb)
                         continue
@@ -636,15 +639,16 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         arrival = time.perf_counter()
                         if pending_rgb is not None:
                             _, rns, rh, rgb = pending_rgb
-                            if abs(rns - ns) <= pair_tolerance * 1e9:
+                            pending_rgb = None
+                            if abs(rns - ns) <= tol_ns:
                                 W().write_pair(rgb, rh, dep, header,
                                                pair_delta_s=abs(rns - ns) / 1e9)
-                                pending_rgb = None
                                 continue
                             W().stats['pair_timeout'] += 1
                             W().write_pair(rgb, rh, None, None, reason='pair_timeout')
-                            pending_rgb = None
-                        pending_depth = (arrival, ns, header, dep)
+                        depth_cache.append((arrival, ns, header, dep))
+                        if len(depth_cache) > 4:
+                            depth_cache.pop(0)
                         continue
                     W().stats['reject'] += 1
                     print('[拒绝] 未知 kind: %s' % kind, flush=True)

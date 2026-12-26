@@ -277,6 +277,29 @@ def check_remote_control(base):
         bridge.writer.finish()
 
 
+def check_nearest_pairing(base):
+    """异步 30fps 深度 + 17fps RGB 的最近邻有界配对；旧单槽算法在此必失败。"""
+    out = os.path.join(base, 'nearest_pair')
+    port, stop, writer, t = start_server(out, ('auto', False))
+    msgs = [hello_msg('syn-nearest', 'rgbd')]
+    depth_ns = [i * 33_333_333 for i in range(75)]
+    rgb_ns = [16_667_000 + i * 58_823_529 for i in range(42)]
+    events = [(ns, 'depth', i) for i, ns in enumerate(depth_ns)]
+    events += [(ns, 'rgb', i) for i, ns in enumerate(rgb_ns)]
+    events.sort()
+    for ns, kind, seq in events:
+        msgs.append(depth_msg(seq, ns) if kind == 'depth' else rgb_msg(seq, ns))
+    send_to_port(port, msgs)
+    stop.set()
+    t.join(timeout=3)
+    stats = writer.finish()
+    assert stats['rgb_rx'] == len(rgb_ns), stats
+    assert stats['pairs'] == len(rgb_ns), stats
+    assert stats['pair_timeout'] == 0, stats
+    print('[PASS] 异步 30fps 深度 + 17fps RGB 双向最近邻有界配对：%d/%d 无超时' % (
+        stats['pairs'], stats['rgb_rx']))
+
+
 def main():
     base = tempfile.mkdtemp(prefix='b_capture_verify_')
     try:
@@ -341,6 +364,7 @@ def main():
 
         check_discovery()
         check_remote_control(base)
+        check_nearest_pairing(base)
 
         print('全部软件自测通过；该结果不替代 S22+ 真实设备验收。')
         return 0
