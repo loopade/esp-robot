@@ -43,17 +43,18 @@ Android 侧持有 `WifiManager.MulticastLock`（`CHANGE_WIFI_MULTICAST_STATE` �
 
 ## 构建与一键启动
 
-### 1. 构建工具链（本机已安装在 `.workbuddy/tmp/b-prep/toolchain`，可复用）
+### 1. 构建工具链（优先复用本机 `A:\Android\SDK`）
 
-需要 JDK 17、Android SDK platform 35 + build-tools 35.0.0、Gradle 8.13。源码在 `android_capture/`。
+需要 JDK 17、Android SDK platform 35 + build-tools、Gradle 8.13。源码在 `android_capture/`。
+本机已有 `A:\Android\SDK`（含 `platforms\android-35`、`build-tools\35.0.1`、`platform-tools\adb.exe` 35.0.2），`platform-tools` 已加入用户 PATH；**不要重复下载 Android SDK**。JDK 17 与 Gradle 8.13 在 `.workbuddy/tmp/b-prep/toolchain`。
 厂商库不入库，构建前复制一次：
 
 ```bash
 cd android_capture
 ORBBEC_ANDROID_SDK="<OpenNI_2.3.0.85_android 解压目录>" bash scripts/setup_vendor.sh
-# 使用本机已有工具链：
+# 使用本机已有 SDK：
 export JAVA_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/jdk-17.0.2"
-export ANDROID_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/android-sdk"
+export ANDROID_HOME="A:/Android/SDK"
 ./gradlew assembleDebug
 # 产物 android_capture/app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -63,7 +64,7 @@ export ANDROID_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/androi
 ```bash
 pc/b_capture/install_apk.bat [手机IP:5555]
 ```
-Android 无法让 App 自己安装自己，无线 adb 也须先有一次 USB 授权；省略参数时读取 `adb devices` 当前设备。安装完成后的采集运行期**不依赖 adb**，地址由手机 App 多播自报发现。
+Android 无法让 App 自己安装自己，无线 adb 也须先有一次 USB 授权；省略参数时按 PATH → `A:\Android\SDK\platform-tools` 的顺序找 adb，并读取 `adb devices` 当前设备。安装完成后的采集运行期**不依赖 adb**，地址由手机 App 多播自报发现。
 
 ### 3. 一键启动 PC 接收
 
