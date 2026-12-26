@@ -134,6 +134,10 @@ Fusion 可在现有设计电脑运行。图中 CAD 表示工作站使用的导�
 | 本机 | 现有 PC，RTX 3070 Ti 8 GB | 离线运行，实测图像、上下文和其他进程共存时的资源占用 | 日常运行、隐私敏感场景和本地开发回放 |
 | 手机 | S22+ 本地 | 与取流共享内存和热预算 | 按任务 H 验证离线兜底范围 |
 
+#### 本机推理引擎（2026-12-26 查新）
+
+本机档用已安装的 llama.cpp（`llama-server` 1.2.0-dev build 13494，Vulkan；上游最新 [v1.2.0](https://github.com/ggml-org/llama.cpp/releases)，2026-12-16），对外仍只暴露 OpenAI 兼容 `/v1/chat/completions`；引擎属端点内部实现，换端点不改工具层。依据：本机显卡为 Ampere sm_86 / 8 GB（第 1 节），I2 候选均为 GGUF + mmproj 且已在 `llama-server` 上完成 12 组量化实测与 dev02 真实回放对照（入口见 `pc/rua_esp/README.md`「模型查新」）。排除 [Basalt v0.11.0](https://github.com/jesdga95/basalt/releases)（2026-12-23）：[官方要求](https://github.com/jesdga95/basalt) Blackwell sm_120/sm_121、R580+ 驱动与 CUDA 13，且只加载 `.basalt` 自有包，本机硬件与候选模型均不满足。排除 [Strata v0.2.44](https://github.com/Niko1221/Strata/releases)（2026-12-25）：[硬件表](https://github.com/erinxocon/Strata)虽覆盖 RTX 30 系，但[模型目录](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md)仅列 Qwen3.8-Flash-Next、Qwen3.6-35B-A3B、Ornith-1.5-35B-A3B、Hy4-Flash、Inkling-2-Mini 五个大模型家族，最小包 10.5 GB、需 12–16 GB 以上显存或大内存混合卸载，未列本项目 1B–4B 级候选；其视觉编码器亦复用 llama.cpp 的 `mtmd`。未证项：若 Strata 后续支持本项目小 VLM，须按本节同批任务在本机重测后再决定是否替换，不以吞吐榜单替代。
+
 #### 每次选型先查新，再做同批对照
 
 依据 `AGENTS.md` 第 20–21 条、第 1 节硬件约束、第 5.2 节与任务 I。由负责 I2 的实施者在 I0 清点期间完成查新，其他会话复用同批结论。新一轮选型、候选停服或硬件与运行时变化时重查。下列示例只给出首测顺序，角色分为历史基线、待测候选、项目实测优选。
