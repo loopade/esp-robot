@@ -130,6 +130,44 @@ def check_replay(session_dir, expect_depth, mirror='none'):
     return frame, receipt
 
 
+def check_discovery():
+    """手机自报 probe → PC 应答 offer；非本服务包不应触发应答。"""
+    stop = threading.Event()
+    disc_port = 24000 + (os.getpid() % 1000)
+    tcp_port = 19000 + (os.getpid() % 1000)
+    seen = set()
+    t = threading.Thread(target=receiver.discovery_loop,
+                         args=(disc_port, tcp_port, stop, seen), daemon=True)
+    t.start()
+    time.sleep(0.2)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        tx.bind(('127.0.0.1', 0))
+        tx.settimeout(0.2)
+        tx.sendto(b'{"type":"other_service"}', ('127.0.0.1', disc_port))
+        try:
+            tx.recvfrom(2048)
+            raise AssertionError('非本服务包不应收到 offer')
+        except socket.timeout:
+            pass
+        probe = {'type': 'bcapture_probe', 'schema': receiver.WIRE_SCHEMA,
+                 'app': 'esp_robot_capture', 'phone': 'synthetic'}
+        tx.settimeout(2)
+        tx.sendto(json.dumps(probe).encode('utf-8'), ('127.0.0.1', disc_port))
+        data, _ = tx.recvfrom(2048)
+        offer = json.loads(data.decode('utf-8'))
+        assert offer['type'] == 'bcapture_offer', offer
+        assert offer['schema'] == receiver.WIRE_SCHEMA, offer
+        assert offer['port'] == tcp_port, offer
+        assert offer['host'] == receiver.local_ip_towards('127.0.0.1'), offer
+        assert '127.0.0.1' in seen, seen
+    finally:
+        stop.set()
+        t.join(timeout=2)
+        tx.close()
+    print('[PASS] 手机自报 probe 与 PC 自动发现应答 offer（含非本服务包过滤）')
+
+
 def main():
     base = tempfile.mkdtemp(prefix='b_capture_verify_')
     try:
@@ -191,6 +229,8 @@ def main():
         assert stats3['rgb_rx'] == 2 and stats3['depth_rx'] == 1, stats3
         assert stats3['rgb_only'] == 0 and stats3['pairs'] == 0, stats3
         print('[PASS] 反例拒绝：标定ID/尺寸/CRC/深度尺寸错误共 4 条全部拒绝')
+
+        check_discovery()
 
         print('全部软件自测通过；该结果不替代 S22+ 真实设备验收。')
         return 0

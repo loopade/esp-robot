@@ -19,8 +19,9 @@
         android:layout_weight="2"
         android:paddingLeft="12dp">
 
-        <TextView android:text="PC 局域网 IP" android:layout_width="match_parent" android:layout_height="wrap_content" />
-        <EditText android:id="@+id/pcHost" android:hint="192.168.x.x"
+        <TextView android:text="PC 局域网 IP（多播自动发现，可手填兜底）"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+        <EditText android:id="@+id/pcHost" android:hint="自动发现中..."
             android:inputType="text" android:singleLine="true"
             android:layout_width="match_parent" android:layout_height="wrap_content" />
 

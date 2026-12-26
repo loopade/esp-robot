@@ -31,6 +31,16 @@ RGB 帧：`encoding=jpeg`，640×480，附 `calibration_id`、`width/height/stri
 
 PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；可选 `--tum` 同时导出 RTAB-Map 格式。
 
+### 自动发现（手机 App 自报，无需手填 IP 或 adb 取运行地址）
+
+复用项目既有的 IPv4 多播组 `239.255.42.99`（出处：`chassis/README.md` 第 6 节），使用独立 UDP 端口 **4212**，与 4210 自动驾驶指令、4211 底盘/臂遥测发现隔离，不污染控制台设备列表：
+
+1. 手机 App 启动后每 1 s 向 `239.255.42.99:4212` 发 `{"type":"bcapture_probe","schema":"esp_bcapture_v1","app":...,"phone":...,"android":...}`。
+2. PC 接收端监听该多播组，按来源地址用同网段本机 IP 单播回 `{"type":"bcapture_offer","schema":"esp_bcapture_v1","host":"<PC局域网IP>","port":8898}`（回到 probe 来源端口）。
+3. 手机自动把 `host:port` 填入界面并显示「已发现 PC」；点「开始采集」后建立 TCP 8898 连接，`hello` 自报型号、Android 版本与 ABI。手填地址仍保留为多播不可用时的兜底。
+
+Android 侧持有 `WifiManager.MulticastLock`（`CHANGE_WIFI_MULTICAST_STATE` 权限）以接收多播应答；PC 侧可用 `--discovery-port` 改端口或 `--no-discovery` 关闭。
+
 ## 构建与一键启动
 
 ### 1. 构建工具链（本机已安装在 `.workbuddy/tmp/b-prep/toolchain`，可复用）
@@ -48,20 +58,19 @@ export ANDROID_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/androi
 # 产物 android_capture/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 2. 安装 APK
+### 2. 安装 APK（仅安装阶段需要 adb）
 
 ```bash
 pc/b_capture/install_apk.bat [手机IP:5555]
 ```
-不预设手机地址：省略参数时直接读取 `adb devices` 当前设备；无线 adb 可传具体 `IP:端口`。
+Android 无法让 App 自己安装自己，无线 adb 也须先有一次 USB 授权；省略参数时读取 `adb devices` 当前设备。安装完成后的采集运行期**不依赖 adb**，地址由手机 App 多播自报发现。
 
 ### 3. 一键启动 PC 接收
 
 ```bash
 pc/b_capture/start_capture.bat
 ```
-脚本自动上报本机局域网 IP 并启动接收端，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
-手机端 `hello` 自报型号、Android 版本与 ABI（无需手填）。在手机 Goose Capture 中填入 PC 上报的 IP、端口 8898，选择模式后点「开始采集」。
+脚本启动接收端并打开自动发现，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。先在 PC 启动接收端，再打开手机 Goose Capture：App 会自动发现 PC 并填入地址与端口，选择模式后点「开始采集」即可；界面兜底显示本机 IP 供多播不可用时手填。
 
 - B1：不勾选「同时采集 RGB-D」，仅 RGB；录到的会话即可直接供任务 I 开发/留出评测。
   ```bash
@@ -80,6 +89,7 @@ pc/b_capture/start_capture.bat
 - [ ] 线材、OTG/HUB 型号、供电拓扑（单口 Host、相机供电、手机充电分别实测）
 
 ### B1：RGB 采集、无线传输、PC 录制回放
+- [ ] 先启 PC 接收端再开手机 App，手机自动显示「已发现 PC」并填对地址；PC 打印「手机自报」；手填兜底路径可用
 - [ ] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；确认红蓝色正常（若反色勾选 UV 互换）
 - [ ] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 校验通过
 - [ ] `ReplayFrameSource` 打开该会话，`ObservationUnit.look('rgb')` 与 `locate(point)` 返回 `2d_only`，不报三维点

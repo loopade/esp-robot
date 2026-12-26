@@ -16,6 +16,7 @@ import signal
 import socket
 import struct
 import sys
+import threading
 import time
 import zlib
 
@@ -27,6 +28,8 @@ ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 DEFAULT_CALIBRATION = os.path.join(ROOT, 'pc', 'calibration', 'astra_pro_plus_060F.json')
 SESSION_SCHEMA = 'esp_observation_session_v1'
 WIRE_SCHEMA = 'esp_bcapture_v1'
+DISCOVERY_GROUP = '239.255.42.99'  # 复用项目既有 IPv4 多播组（chassis/README.md 第 6 节）
+DISCOVERY_PORT = 4212              # 独立于 4210 指令与 4211 遥测/发现，避免污染控制台设备列表
 MAGIC = b'ESPB'
 HEADER_STRUCT = struct.Struct('>4sI')  # magic, header_len
 CRC_STRUCT = struct.Struct('>I')
@@ -276,6 +279,53 @@ class SessionWriter:
         return self.stats
 
 
+def local_ip_towards(peer_ip):
+    """取与手机同网段的本机 IPv4；不依赖外网或 8.8.8.8 路由。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((peer_ip, DISCOVERY_PORT))
+        return s.getsockname()[0]
+    finally:
+        s.close()
+
+
+def discovery_loop(discovery_port, tcp_port, stop_event, discovered=None):
+    """监听手机 App 的 bcapture_probe，单播回 bcapture_offer 告知 PC 地址与端口。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(('', discovery_port))
+        mreq = struct.pack('4s4s', socket.inet_aton(DISCOVERY_GROUP), socket.inet_aton('0.0.0.0'))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+    except Exception:
+        sock.close()
+        raise
+    sock.settimeout(0.5)
+    print('[发现] 监听多播 %s:%d，等待手机 App 上报...' % (DISCOVERY_GROUP, discovery_port), flush=True)
+    seen = set() if discovered is None else discovered
+    try:
+        while not stop_event.is_set():
+            try:
+                data, addr = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            try:
+                msg = json.loads(data.decode('utf-8'))
+            except Exception:
+                continue
+            if msg.get('type') != 'bcapture_probe' or msg.get('schema') != WIRE_SCHEMA:
+                continue
+            host = local_ip_towards(addr[0])
+            offer = {'type': 'bcapture_offer', 'schema': WIRE_SCHEMA,
+                     'host': host, 'port': tcp_port}
+            sock.sendto(json.dumps(offer, separators=(',', ':')).encode('utf-8'), addr)
+            if addr[0] not in seen:
+                seen.add(addr[0])
+                print('[发现] 手机 %s 自报，已应答 %s:%d' % (addr[0], host, tcp_port), flush=True)
+    finally:
+        sock.close()
+
+
 def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_event):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -417,22 +467,37 @@ def main(argv=None):
     ap.add_argument('--depth-mirror', choices=['auto', 'none', 'horizontal'], default='auto',
                     help='深度水平镜像纠正；auto 使用手机上报值（unknown 视为 none）')
     ap.add_argument('--tum', action='store_true', help='同时导出 TUM 格式供 J / RTAB-Map')
+    ap.add_argument('--discovery-port', type=int, default=DISCOVERY_PORT,
+                    help='手机自动发现 UDP 端口，默认 4212')
+    ap.add_argument('--no-discovery', action='store_true', help='关闭手机自动发现')
     ap.add_argument('--max-frames', type=int, default=0)
     ap.add_argument('--seconds', type=float, default=0.0)
     args = ap.parse_args(argv)
 
     writer = SessionWriter(args.out, args.calibration, args.depth_mirror, args.tum)
-    stop = __import__('threading').Event()
+    stop = threading.Event()
 
     def handle_sig(signum, frame):
         stop.set()
 
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
+    discovery_thread = None
+    if not args.no_discovery:
+        def run_discovery():
+            try:
+                discovery_loop(args.discovery_port, args.port, stop)
+            except Exception as e:
+                print('[发现] 不可用（可手填 PC IP 兜底）: %s' % e, flush=True)
+        discovery_thread = threading.Thread(target=run_discovery, daemon=True)
+        discovery_thread.start()
     try:
         run_server(writer, args.host, args.port, args.pair_tolerance,
                    args.max_frames, args.seconds, stop)
     finally:
+        stop.set()
+        if discovery_thread is not None:
+            discovery_thread.join(timeout=2)
         stats = writer.finish()
         print('[完成] %s' % json.dumps(stats, ensure_ascii=False), flush=True)
     return 0

@@ -43,6 +43,7 @@ public class CaptureActivity extends Activity {
     private TextView statusView;
     private TextureView previewView;
 
+    private Discovery discovery;
     private FrameSender sender;
     private RgbUvcSource rgb;
     private DepthOniSource depth;
@@ -86,11 +87,22 @@ public class CaptureActivity extends Activity {
                 stopCapture();
             }
         });
+        discovery = new Discovery(this, (host, port) -> runOnUiThread(() -> {
+            if (sender == null) {
+                hostEdit.setText(host);
+                portEdit.setText(String.valueOf(port));
+                statusView.setText("已发现 PC " + host + ":" + port + "，可点「开始采集」");
+            }
+        }));
     }
 
     @Override
     protected void onDestroy() {
         stopCapture();
+        if (discovery != null) {
+            discovery.close();
+            discovery = null;
+        }
         unregisterReceiver(batteryReceiver);
         super.onDestroy();
     }
