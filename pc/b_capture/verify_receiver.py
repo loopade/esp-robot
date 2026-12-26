@@ -340,7 +340,16 @@ def main():
         assert os.path.exists(os.path.join(out2, 'rgb.txt'))
         assert os.path.exists(os.path.join(out2, 'depth.txt'))
         assert os.path.exists(os.path.join(out2, 'calib.yaml'))
-        print('[PASS] B2 RGB-D 成对录制、无损深度、镜像纠正与 TUM 导出')
+        with open(os.path.join(out2, 'rgb.txt'), 'r', encoding='ascii') as f:
+            tum_rgb = f.readline().strip().split()[1]
+        src_rgb = os.path.join(out2, manifest['frames'][0]['rgb'])
+        tum_path = os.path.join(out2, tum_rgb)
+        st_src, st_tum = os.stat(src_rgb), os.stat(tum_path)
+        assert st_src.st_ino == st_tum.st_ino and st_src.st_nlink >= 2, (
+            'TUM RGB 未与会话帧共享同一 inode，会重复占用磁盘')
+        assert src_rgb.endswith('.jpg') and open(src_rgb, 'rb').read(2) == b'\xff\xd8', (
+            'RGB 未直接保存手机原始 JPEG')
+        print('[PASS] B2 RGB-D 成对录制、无损深度、镜像纠正、原始 JPEG 与 TUM 硬链接导出')
 
         # 根假设失败检查：错误标定 / 错误尺寸 / CRC 损坏 / 深度尺寸不符必须拒绝
         out3 = os.path.join(base, 'bad')

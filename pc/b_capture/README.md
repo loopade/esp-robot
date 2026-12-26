@@ -13,7 +13,7 @@
 | PC 与 Android 上深度相对彩色均水平镜像，必须翻回（`depth_mirror=horizontal`）；深度与彩色无硬件帧同步，按同一时钟域最近邻配对（默认 0.02 s） | `ASTRA_CAMERA.md` 第四节、`tools/astra/record_sequence.py`；S22+ 同场景 RGB/深度对照图与 `.workbuddy/tmp/b_sessions/b-20261226-153311`、`b-20261226-153420` |
 | Android 侧已有 OpenNI 2.3.0.85 SDK（含 `openni2.3.jar`、`libuvc2-release.aar`、arm64-v8a/armeabi-v7a 原生库）；S22+ Android 16 曾运行修补版官方 demo，深度/IR/UVC 彩色可分别显示，但双流同时配对、转米、恢复与帧率未验证 | `ASTRA_CAMERA.md` 第五节、`.workbuddy/memory/archive_ASTRA_CAMERA_20261212.md` 第三/六节 |
 | OTG 直连已由项目主人确认在旧 demo 取流中可用（2026-12-26）；单口 Host、相机供电、手机充电并发仍须分别实测 | 项目主人确认；`GOOSE_ARCHITECTURE.md` 第 4 节第 5 步 |
-| 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.png` + `frames/*.npy`（float32 米），逐帧 `rgb_sha256`，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
+| 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.jpg`（手机原始 JPEG，不重编码）+ `frames/*.npy`（float32 米），逐帧 `rgb_sha256` 按解码 RGB 数组计算，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
 | 无安装外参独立验证前，不得发布实机车身三维点；观测时效自采集时刻起算，设备时钟与手机单调时钟不能直接相减 | `FACTS.md`「只读观测」、`GOOSE_ARCHITECTURE.md` 第 6 节 |
 | Android 16 实机兼容：`TextureView` 不可设 `android:background`；广播注册须声明 `RECEIVER_NOT_EXPORTED`，故 UVC 采用 `org.uvccamera:lib:0.0.13` 而非 Orbbec 自带旧 AAR，深度侧自行实现 USB 权限广播而不使用厂商 `OpenNIHelper`；`android:extractNativeLibs="true"` 使 OpenNI 在 `/data/data/<pkg>/files` 找到驱动 so；UVC 设备须授予 `CAMERA` 运行时权限与 USB Host 授权 | S22+ 真机 logcat 核验；Maven Central `org.uvccamera:lib:0.0.13` 源码；OpenNI 2.3.0.85 `OpenNIHelper` 字节码与 `libOpenNI2.so` 驱动路径字符串 |
 
@@ -34,7 +34,7 @@ RGB 帧：`encoding=jpeg`，640×480，附 `calibration_id`、`width/height/stri
 
 PC 接收端另开**仅绑定 127.0.0.1:8899** 的本地预览/控制 HTTP：`GET /api/status`、`GET /api/preview.jpg`（直接转发手机最新 JPEG，不重编码，超过 3 s 返回 204）、`POST /api/control {"action":"start"|"stop"}`。控制中心 `127.0.0.1:8080` 通过固定同源代理 `/api/capture/*` 访问它，不接受网页传入 host，不向局域网开放写接口。采集链路只读，不发送任何底盘/机械臂控制包，控制权仍由现有 Web 控制台独占（架构第 3.3 节）。
 
-PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；可选 `--tum` 同时导出 RTAB-Map 格式。
+PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；RGB 直接落手机原始 JPEG，不解码重编码 PNG；可选 `--tum` 以同卷硬链接导出 RTAB-Map 彩色图，不再重复占用磁盘。
 
 ### 自动发现（手机 App 自报，无需手填 IP 或 adb 取运行地址）
 

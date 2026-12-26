@@ -167,15 +167,23 @@ class SessionWriter:
             u16 = u16[:, ::-1]
         return u16.astype(np.float32) * 0.001  # mm -> m，uint16 值在 float32 中精确
 
-    def write_pair(self, rgb, rgb_h, depth, depth_h, pair_delta_s=None, reason=None):
+    def write_pair(self, rgb, rgb_h, depth, depth_h, pair_delta_s=None, reason=None,
+                   rgb_jpeg=None):
         idx = len(self.frames)
         stem = 'frame-%06d' % idx
-        rgb_rel = 'frames/%s.png' % stem
-        ok, buf = cv2.imencode('.png', rgb[:, :, ::-1])
-        if not ok:
-            raise RuntimeError('RGB PNG 编码失败')
+        # 手机端已做 JPEG 编码：直接落原始 JPEG，避免解码后重新 PNG 编码造成 7 倍体积膨胀；
+        # rgb_sha256 仍按解码后的 RGB 数组计算，回放证据口径不变。
+        ext = 'jpg' if rgb_jpeg else 'png'
+        rgb_rel = 'frames/%s.%s' % (stem, ext)
+        if rgb_jpeg is not None:
+            rgb_bytes = rgb_jpeg
+        else:
+            ok, buf = cv2.imencode('.png', rgb[:, :, ::-1])
+            if not ok:
+                raise RuntimeError('RGB PNG 编码失败')
+            rgb_bytes = buf.tobytes()
         with open(os.path.join(self.out_dir, rgb_rel), 'wb') as f:
-            f.write(buf.tobytes())
+            f.write(rgb_bytes)
         depth_rel = None
         valid_ratio = None
         if depth is not None:
@@ -222,8 +230,11 @@ class SessionWriter:
             self.stats['rgb_only'] += 1
         if self.tum:
             ts = '%.6f' % meta['captured_at']
-            self.tum_rgb_lines.append('%s rgb/%s.png\n' % (ts, ts))
-            cv2.imwrite(os.path.join(self.out_dir, 'rgb', ts + '.png'), rgb[:, :, ::-1])
+            self.tum_rgb_lines.append('%s rgb/%s.%s\n' % (ts, ts, ext))
+            # TUM 的 RGB 与 esp_observation_session_v1 的帧内容完全相同，
+            # 同卷硬链接避免每帧重复写一份彩色图（不改变格式或路径约定）。
+            os.link(os.path.join(self.out_dir, rgb_rel),
+                    os.path.join(self.out_dir, 'rgb', '%s.%s' % (ts, ext)))
             if depth is not None:
                 dep_tum = np.round(depth * 5000.0).astype(np.uint16)  # TUM: 5000 = 1 m
                 self.tum_depth_lines.append('%s depth/%s.png\n' % (ts, ts))
@@ -543,9 +554,10 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                 nonlocal pending_rgb
                 now = time.perf_counter()
                 if pending_rgb is not None and now - pending_rgb[0] > expiry_s:
-                    _, _, rh, rgb = pending_rgb
+                    _, _, rh, rgb, jpeg = pending_rgb
                     W().stats['pair_timeout'] += 1
-                    W().write_pair(rgb, rh, None, None, reason='pair_timeout')
+                    W().write_pair(rgb, rh, None, None, reason='pair_timeout',
+                                   rgb_jpeg=jpeg)
                     pending_rgb = None
                 depth_cache[:] = [d for d in depth_cache if now - d[0] <= expiry_s]
 
@@ -616,16 +628,16 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         mode = (W().hello or {}).get('mode', 'rgb')
                         if mode == 'rgb':
                             W().write_pair(rgb, header, None, None,
-                                           reason='depth_not_recorded')
+                                           reason='depth_not_recorded', rgb_jpeg=payload)
                         else:
                             hit = nearest_depth(ns)
                             if hit is not None:
                                 delta, idx, (_, dns, dh, dep) = hit
                                 depth_cache.pop(idx)
                                 W().write_pair(rgb, header, dep, dh,
-                                               pair_delta_s=delta / 1e9)
+                                               pair_delta_s=delta / 1e9, rgb_jpeg=payload)
                             else:
-                                pending_rgb = (arrival, ns, header, rgb)
+                                pending_rgb = (arrival, ns, header, rgb, payload)
                         continue
                     if kind == 'depth':
                         W().stats['depth_rx'] += 1
@@ -638,14 +650,16 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         ns = int(header.get('captured_at_ns', 0))
                         arrival = time.perf_counter()
                         if pending_rgb is not None:
-                            _, rns, rh, rgb = pending_rgb
+                            _, rns, rh, rgb, jpeg = pending_rgb
                             pending_rgb = None
                             if abs(rns - ns) <= tol_ns:
                                 W().write_pair(rgb, rh, dep, header,
-                                               pair_delta_s=abs(rns - ns) / 1e9)
+                                               pair_delta_s=abs(rns - ns) / 1e9,
+                                               rgb_jpeg=jpeg)
                                 continue
                             W().stats['pair_timeout'] += 1
-                            W().write_pair(rgb, rh, None, None, reason='pair_timeout')
+                            W().write_pair(rgb, rh, None, None, reason='pair_timeout',
+                                           rgb_jpeg=jpeg)
                         depth_cache.append((arrival, ns, header, dep))
                         if len(depth_cache) > 4:
                             depth_cache.pop(0)
@@ -654,8 +668,9 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                     print('[拒绝] 未知 kind: %s' % kind, flush=True)
             finally:
                 if pending_rgb is not None:
-                    _, _, rh, rgb = pending_rgb
-                    W().write_pair(rgb, rh, None, None, reason='pair_timeout_on_close')
+                    _, _, rh, rgb, jpeg = pending_rgb
+                    W().write_pair(rgb, rh, None, None, reason='pair_timeout_on_close',
+                                   rgb_jpeg=jpeg)
                 bridge.set_conn(None)
                 conn.close()
                 print('[接收] 连接关闭', flush=True)
