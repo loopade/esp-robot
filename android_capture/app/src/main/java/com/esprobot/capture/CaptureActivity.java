@@ -48,6 +48,7 @@ public class CaptureActivity extends Activity {
     private long startedAtNs;
     private long lastRgbFrames;
     private long lastDepthFrames;
+    private long lastRgbCallbacks;
     private float batteryTempC = Float.NaN;
     private int batteryPct = -1;
 
@@ -130,6 +131,7 @@ public class CaptureActivity extends Activity {
         startedAtNs = SystemClock.elapsedRealtimeNanos();
         lastRgbFrames = 0;
         lastDepthFrames = 0;
+        lastRgbCallbacks = 0;
 
         SurfaceTexture surface = previewView.getSurfaceTexture();
         if (surface == null) {
@@ -207,6 +209,7 @@ public class CaptureActivity extends Activity {
             return;
         }
         long rgbFrames = rgb == null ? 0 : rgb.frames();
+        long rgbCallbacks = rgb == null ? 0 : rgb.callbacks();
         long depthFrames = depth == null ? 0 : depth.frames();
         double sec = Math.max(0.001, (SystemClock.elapsedRealtimeNanos() - startedAtNs) / 1e9);
         if (rgb == null && depth == null) {
@@ -216,8 +219,10 @@ public class CaptureActivity extends Activity {
         JSONObject telemetry = new JSONObject();
         try {
             telemetry.put("rgb_fps", (rgbFrames - lastRgbFrames));
+            telemetry.put("rgb_callback_fps", (rgbCallbacks - lastRgbCallbacks));
             telemetry.put("depth_fps", (depthFrames - lastDepthFrames));
             telemetry.put("rgb_frames", rgbFrames);
+            telemetry.put("rgb_callback_frames", rgbCallbacks);
             telemetry.put("depth_frames", depthFrames);
             telemetry.put("dropped_frames", sender.dropped());
             telemetry.put("generation", sender.generation());
@@ -229,6 +234,7 @@ public class CaptureActivity extends Activity {
             Log.w(TAG, "telemetry", e);
         }
         lastRgbFrames = rgbFrames;
+        lastRgbCallbacks = rgbCallbacks;
         lastDepthFrames = depthFrames;
         statusView.setText(String.format(Locale.ROOT,
                 "连接: %s\nRGB: %d 帧 (%.1f fps)  深度: %d 帧 (%.1f fps)\n"

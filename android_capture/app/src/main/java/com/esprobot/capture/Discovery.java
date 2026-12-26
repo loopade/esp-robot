@@ -3,6 +3,7 @@ package com.esprobot.capture;
 import android.content.Context;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -32,6 +33,8 @@ final class Discovery {
 
     private final Listener listener;
     private final WifiManager.MulticastLock lock;
+    private final WifiManager.WifiLock wifiLock;
+    private final PowerManager.WakeLock wakeLock;
     private final DatagramSocket socket;
     private Timer timer;
     private volatile boolean running = true;
@@ -44,6 +47,21 @@ final class Discovery {
         if (this.lock != null) {
             this.lock.setReferenceCounted(true);
             this.lock.acquire();
+        }
+        this.wifiLock = wifi == null ? null : wifi.createWifiLock(
+                Build.VERSION.SDK_INT >= 29
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "esp_robot_capture");
+        if (this.wifiLock != null) {
+            this.wifiLock.setReferenceCounted(true);
+            this.wifiLock.acquire();
+        }
+        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        this.wakeLock = pm == null ? null : pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "esp_robot_capture:discovery");
+        if (this.wakeLock != null) {
+            this.wakeLock.setReferenceCounted(true);
+            this.wakeLock.acquire();
         }
         DatagramSocket s = null;
         try {
@@ -134,6 +152,12 @@ final class Discovery {
         }
         if (lock != null && lock.isHeld()) {
             lock.release();
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
+        }
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
         }
     }
 }

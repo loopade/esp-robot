@@ -39,6 +39,7 @@ final class RgbUvcSource {
     private UVCCamera camera;
     private volatile boolean enabled;
     private volatile long frames;
+    private volatile long callbacks;
     private volatile String depthMirror = "unknown";
     private volatile boolean yuvSwap;
 
@@ -101,6 +102,11 @@ final class RgbUvcSource {
 
     long frames() {
         return frames;
+    }
+
+    /** UVC 回调计数，用于区分采集端限速与 JPEG 编码/发送限速。 */
+    long callbacks() {
+        return callbacks;
     }
 
     private static boolean isTarget(UsbDevice d) {
@@ -195,6 +201,7 @@ final class RgbUvcSource {
         }
         final long capturedAtNs = SystemClock.elapsedRealtimeNanos();
         final long wallClockMs = System.currentTimeMillis();
+        callbacks++;
         byte[] yuv = new byte[buffer.remaining()];
         buffer.get(yuv);
         encoder.execute(() -> encodeAndSend(yuv, capturedAtNs, wallClockMs));
