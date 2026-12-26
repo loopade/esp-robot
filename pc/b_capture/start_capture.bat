@@ -2,8 +2,7 @@
 setlocal
 set ROOT=%~dp0..\..
 if "%~1"=="" (
-  for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value') do set DT=%%I
-  set SESSION=%ROOT%\.workbuddy\tmp\b_sessions\b-%DT:~0,8%-%DT:~8,6%
+  for /f "delims=" %%I in ('python -c "import datetime;print(datetime.datetime.now().strftime('b-%%Y%%m%%d-%%H%%M%%S'))"') do set SESSION=%ROOT%\.workbuddy\tmp\b_sessions\%%I
 ) else (
   set SESSION=%~1
   shift
