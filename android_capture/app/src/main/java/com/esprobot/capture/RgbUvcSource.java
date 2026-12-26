@@ -74,7 +74,11 @@ final class RgbUvcSource {
         if (!enabled || !isTarget(device)) return;
         try {
             if (usbMonitor.hasPermission(device)) {
-                usbMonitor.openDevice(device);
+                // 已授权时 openDevice 直接返回 controlBlock，不会触发 onConnect
+                USBMonitor.UsbControlBlock block = usbMonitor.openDevice(device);
+                if (block != null) {
+                    openCamera(device, block);
+                }
             } else {
                 usbMonitor.requestPermission(device);
             }
@@ -159,7 +163,9 @@ final class RgbUvcSource {
             camera.startPreview();
             Log.i(TAG, "UVC RGB 640x480 MJPEG 已启动");
         } catch (Exception e) {
-            Log.e(TAG, "UVC 打开失败", e);
+            Log.e(TAG, "UVC 打开失败 device=" + device.getDeviceName()
+                    + " vid=" + Integer.toHexString(device.getVendorId())
+                    + " pid=" + Integer.toHexString(device.getProductId()), e);
             closeCamera();
             listener.onError("UVC 打开失败: " + e.getMessage());
         }

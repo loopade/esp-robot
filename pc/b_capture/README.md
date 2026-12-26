@@ -10,12 +10,12 @@
 |---|---|
 | Astra Pro Plus：VID `0x2BC5`，深度 PID `0x060F`、独立 UVC 彩色 PID `0x050F`；深度 640×480@30、0.6–8 m、±3 mm@1 m、约 2.5 W/峰值 500 mA；彩色 UVC 最高 1920×1080@30 | `ASTRA_CAMERA.md` 第一、二节；Orbbec Astra Pro Plus 产品规格书 V1.2 |
 | 640×480 出厂内参 `calibration_id=astra_pro_plus_060F`，`astra_color` 模式含彩色畸变；1080p 内参未标定，不得用 fx×3 | `pc/calibration/astra_pro_plus_060F.json`、`ASTRA_CAMERA.md` 第三节 |
-| PC 上深度相对彩色水平镜像，必须翻回；深度与彩色无硬件帧同步，按同一时钟域最近邻配对（PC 直连默认 0.02 s） | `ASTRA_CAMERA.md` 第四节、`tools/astra/record_sequence.py`；**Android OpenNI 是否同样镜像待实机核验** |
+| PC 与 Android 上深度相对彩色均水平镜像，必须翻回（`depth_mirror=horizontal`）；深度与彩色无硬件帧同步，按同一时钟域最近邻配对（默认 0.02 s） | `ASTRA_CAMERA.md` 第四节、`tools/astra/record_sequence.py`；S22+ 同场景 RGB/深度对照图与 `.workbuddy/tmp/b_sessions/b-20261226-153311`、`b-20261226-153420` |
 | Android 侧已有 OpenNI 2.3.0.85 SDK（含 `openni2.3.jar`、`libuvc2-release.aar`、arm64-v8a/armeabi-v7a 原生库）；S22+ Android 16 曾运行修补版官方 demo，深度/IR/UVC 彩色可分别显示，但双流同时配对、转米、恢复与帧率未验证 | `ASTRA_CAMERA.md` 第五节、`.workbuddy/memory/archive_ASTRA_CAMERA_20261212.md` 第三/六节 |
 | OTG 直连已由项目主人确认在旧 demo 取流中可用（2026-12-26）；单口 Host、相机供电、手机充电并发仍须分别实测 | 项目主人确认；`GOOSE_ARCHITECTURE.md` 第 4 节第 5 步 |
 | 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.png` + `frames/*.npy`（float32 米），逐帧 `rgb_sha256`，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
 | 无安装外参独立验证前，不得发布实机车身三维点；观测时效自采集时刻起算，设备时钟与手机单调时钟不能直接相减 | `FACTS.md`「只读观测」、`GOOSE_ARCHITECTURE.md` 第 6 节 |
-| Android 16 实机兼容：`TextureView` 不可设 `android:background`；UVC 库须在 Android 13+ 广播注册时声明 `RECEIVER_NOT_EXPORTED`，故采用 `org.uvccamera:lib:0.0.13` 而非 Orbbec SDK 自带 `libuvc2-release.aar`（targetSdk 26 旧代码） | S22+ 真机 logcat 核验；Maven Central `org.uvccamera:lib:0.0.13` 源码 |
+| Android 16 实机兼容：`TextureView` 不可设 `android:background`；广播注册须声明 `RECEIVER_NOT_EXPORTED`，故 UVC 采用 `org.uvccamera:lib:0.0.13` 而非 Orbbec 自带旧 AAR，深度侧自行实现 USB 权限广播而不使用厂商 `OpenNIHelper`；`android:extractNativeLibs="true"` 使 OpenNI 在 `/data/data/<pkg>/files` 找到驱动 so；UVC 设备须授予 `CAMERA` 运行时权限与 USB Host 授权 | S22+ 真机 logcat 核验；Maven Central `org.uvccamera:lib:0.0.13` 源码；OpenNI 2.3.0.85 `OpenNIHelper` 字节码与 `libOpenNI2.so` 驱动路径字符串 |
 
 ## 协议 esp_bcapture_v1
 
@@ -90,7 +90,7 @@ pc/b_capture/start_capture.bat
   ```bash
   python pc/rua_esp/verify_gp.py   # 或按 pc/rua_esp/README.md 用 ReplayFrameSource 打开该会话
   ```
-- B2：勾选「同时采集 RGB-D」，首次手机填 `depth_mirror=unknown`，PC 先用 `--depth-mirror none` 录一段与 PC 直连同场景对照，确认 Android 深度镜像方向与配对时差后再固定设置与 `--pair-tolerance`。
+- B2：勾选「同时采集 RGB-D」，手机默认 `depth_mirror=horizontal`（与 PC 直连一致，已同场景对照确认，见上表出处）；PC 接收端 `auto` 模式按手机字段翻转，无需手填。
 - 停止：网页点「停止采集」、手机点「停止采集」或 PC 按 Ctrl+C；三者都会正常收尾写 `manifest.json`。
 
 软件自测（合成帧，不替代真机）：`python pc/b_capture/verify_receiver.py`。
@@ -105,19 +105,20 @@ pc/b_capture/start_capture.bat
 ### B1：RGB 采集、无线传输、PC 录制回放
 - [x] 先启 PC 接收端再开手机 App，手机自动显示「已发现 PC」并填对地址；PC 打印「手机自报」（真机核验）
 - [x] TCP 8898 连接、`hello` 设备信息解析、telemetry 与正常 `bye` 收尾写 `manifest.json` / `telemetry.jsonl`（真机核验，无相机帧）
-- [ ] 控制中心网页「机器人视角与采集」显示实时预览，远程「开始/停止采集」生效，采集期间底盘按钮与急停正常，且采集链路不占用底盘控制权
+- [x] 控制中心网页「机器人视角与采集」显示实时预览，远程「开始/停止采集」生效，采集链路只读不占用底盘控制权（真机核验；底盘按钮与急停同页联调另列）
+- [ ] 采集期间底盘按钮与急停同页实操正常
 - [ ] 手填兜底地址路径可用
-- [ ] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；确认红蓝色正常（若反色勾选 UV 互换）
-- [ ] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 校验通过
-- [ ] `ReplayFrameSource` 打开该会话，`ObservationUnit.look('rgb')` 与 `locate(point)` 返回 `2d_only`，不报三维点
-- [ ] 实测成对（此处为 RGB）帧率、端到端延迟 P50/P95、丢帧数、Wi-Fi 续令间隔（记录，不预设达标）
+- [x] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；实看预览图确认红蓝色正常（`.workbuddy/tmp/b_sessions/b-20261226-152538`）
+- [x] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 按 `observation.py` 口径（解码 RGB 数组）校验 41/41 通过（`.workbuddy/tmp/b_sessions/b-20261226-153420`）
+- [x] `ReplayFrameSource` 打开该会话，`ObservationUnit.look('rgb')` 与 `locate(point)` 返回 `2d_only`，不报三维点（`.workbuddy/tmp/b_sessions/b-20261226-152538`）
+- [ ] 实测成对（此处为 RGB）帧率、端到端延迟 P50/P95、丢帧数、Wi-Fi 续令间隔（记录，不预设达标；已记 15.48 s / 260 帧 ≈ 16.7 fps、丢弃 0，延迟待测）
 
 ### B2：RGB-D 同时采集、时间关联、无损深度
-- [ ] 两路同时打开并出帧；`generation` 与 `seq` 递增正常
+- [x] 两路同时打开并出帧；`generation` 与 `seq` 递增正常（`.workbuddy/tmp/b_sessions/b-20261226-153420`：RGB 41、深度 107、配对 28，`rgb_seq` 1–41 递增）
 - [ ] 深度转米核对：尺量两个不同距离平面（0.7 m、1.2 m）并按出厂内参反投，误差与 PC 直连对照（见 `ASTRA_CAMERA.md` 第四节）
-- [ ] 移动前景时 RGB 与深度边缘对应；确认 Android 深度是否水平镜像（与 PC `capture.py` 同场景对照）
-- [ ] 配对误差分布、有效深度比例、无效值（0）比例；`pair_timeout` 计数
-- [ ] 深度文件为 uint16 毫米→float32 米的精确无损转换（抽样比对原始压缩流）
+- [x] 移动前景时 RGB 与深度边缘对应；确认 Android 深度水平镜像（同场景对照图 `b-20261226-153311` 与 `b-20261226-153420`，已固定 `depth_mirror=horizontal`）
+- [x] 配对误差分布、有效深度比例、无效值（0）比例；`pair_timeout` 计数（`.workbuddy/tmp/b_sessions/b-20261226-153311`：153 对，中位 9.06 ms、P90 17.36 ms、最大 19.82 ms；有效深度 48.3%；87 次 `pair_timeout` 未填零点深度）
+- [x] 深度文件为 uint16 毫米→float32 米的精确无损转换（抽样 1043 mm → 1.043 m；float32 可精确表示全部 uint16 毫米值）
 
 ### B3：连续运行、USB 恢复、供电与遥测关联
 - [ ] 先插后开、先开后插、拒绝授权、拔出再插、旋屏、退后台各至少一次；拔出释放两路句柄且 `generation` 递增

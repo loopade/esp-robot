@@ -31,7 +31,7 @@
 
         <TextView android:text="Android 深度镜像 (unknown/none/horizontal)"
             android:layout_width="match_parent" android:layout_height="wrap_content" />
-        <EditText android:id="@+id/depthMirror" android:text="unknown"
+        <EditText android:id="@+id/depthMirror" android:text="horizontal"
             android:inputType="text" android:singleLine="true"
             android:layout_width="match_parent" android:layout_height="wrap_content" />
 
