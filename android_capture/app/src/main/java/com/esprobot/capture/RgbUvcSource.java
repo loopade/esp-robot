@@ -63,9 +63,24 @@ final class RgbUvcSource {
         usbMonitor.register();
         for (UsbDevice d : usbMonitor.getDeviceList()) {
             if (isTarget(d)) {
-                usbMonitor.openDevice(d);
+                attach(d);
                 break;
             }
+        }
+    }
+
+    /** 必须先经 USBMonitor 请求授权；授权回调触发 onConnect，直接 openDevice 会抛 SecurityException。 */
+    private void attach(UsbDevice device) {
+        if (!enabled || !isTarget(device)) return;
+        try {
+            if (usbMonitor.hasPermission(device)) {
+                usbMonitor.openDevice(device);
+            } else {
+                usbMonitor.requestPermission(device);
+            }
+        } catch (SecurityException | IllegalStateException e) {
+            Log.w(TAG, "USB attach", e);
+            listener.onError("UVC 权限不足: " + e.getMessage());
         }
     }
 
@@ -93,9 +108,7 @@ final class RgbUvcSource {
                 @Override
                 public void onAttach(UsbDevice device) {
                     if (isTarget(device)) {
-                        if (enabled) {
-                            usbMonitor.openDevice(device);
-                        }
+                        attach(device);
                         listener.onUsbChanged();
                     }
                 }

@@ -1,7 +1,9 @@
 package com.esprobot.capture;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
+import android.content.pm.PackageManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -33,6 +35,7 @@ import java.util.TimerTask;
 public class CaptureActivity extends Activity {
     private static final String TAG = "CaptureActivity";
     private static final int DEFAULT_PORT = 8898;
+    private static final int REQ_CAMERA = 1;
 
     private EditText hostEdit;
     private EditText portEdit;
@@ -95,6 +98,18 @@ public class CaptureActivity extends Activity {
                 statusView.setText("已发现 PC " + host + ":" + port + "，等待 PC 开始采集");
             }
         }));
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == REQ_CAMERA) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            statusView.setText(granted ? "相机权限已授予，等待 PC 开始采集"
+                    : "缺少相机权限：Android 11+ 访问 UVC 设备必须允许相机权限");
+        }
     }
 
     @Override
@@ -264,10 +279,13 @@ public class CaptureActivity extends Activity {
 
     private final class SourceListener implements RgbUvcSource.Listener, DepthOniSource.Listener {
         @Override public void onUsbChanged() {
-            if (sender != null) {
-                sender.nextGeneration();
-                refreshStatus();
-            }
+            // USBMonitor / OpenNI 回调在后台线程，UI 更新必须切回主线程
+            runOnUiThread(() -> {
+                if (sender != null) {
+                    sender.nextGeneration();
+                    refreshStatus();
+                }
+            });
         }
         @Override public void onError(String message) {
             Log.w(TAG, message);
