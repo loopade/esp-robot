@@ -24,6 +24,49 @@ episode 生命周期——那些由框架负责。
 2. 同帧比较 `locate(text=原话)` 与模型自行选择的 `locate(point=...)` 或 `locate(box=...)`。按原图核对选中的实例、歧义和缺失目标，分别记录模型选择与工具返回。`2d_only` 仍可核对指认，不能据此下发动作。
 3. 从模型调用记录核对收到新证据后的决定。`scripted_agent.py` 的固定策略不能代替模型。`evaluate_r.py:judge` 对三维定位成功要求真值、观测点和容差，二维指认另按图证逐例复核，开发样本不写入正式留出集 `eval_set.json`。
 
+### 模型查新
+
+按架构第 3.4 节执行。以下 PowerShell 只查 [Hub 目录 API](https://huggingface.co/docs/hub/api)，不下载权重、不上传图片。先列近期视觉模型，再按项目要求查看原版和实际部署仓库。发布方为检索起点，可增补。单页和任务标签会漏掉新模型，须另查官方发布页及未标注条目。
+
+```powershell
+nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv
+llama-server --version
+foreach ($publisher in 'Qwen','openbmb','LiquidAI','google') {
+    $models = Invoke-RestMethod "https://huggingface.co/api/models?author=$publisher&sort=createdAt&limit=200"
+    $models | Where-Object { $_.pipeline_tag -eq 'image-text-to-text' -or $_.id -match 'MiniCPM-V|Vision|-VL-' } |
+        Select-Object -First 10 id,createdAt,pipeline_tag
+}
+$repo = 'openbmb/MiniCPM-V-4.7-1B-gguf'
+$meta = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true"
+$meta.sha
+$meta.siblings | Where-Object { $_.rfilename -match 'mmproj|Q4_K_M' } | Select-Object rfilename,size
+```
+
+把 `$repo` 改为本轮查到的具体仓库逐个核对。交接时每个候选写一行「查询日期、官方链接、版本与文件、任务适配理由、限制、已测结果、未证项、下一步」，保存到本批 I2 产物。模型目录的下载量、发布日期和文件大小不能替代 I4 对照。
+
+### I0–I3 单帧检查与交接
+
+依据架构第 7 节并行执行单、`observation.py` 的 `ReplayFrameSource`、`ObservationUnit._resolve_selection` 和 `verify_observation.py` 的 `_far_locate`。从仓库根目录运行 PowerShell。以下路径是本机开发缓存示例，缺失时用第一条命令找其他观测会话，按清单替换目录和帧号。只选来源清楚且图像可打开的开发样本，排除故意破坏标定或摘要的回归副本。
+
+```powershell
+Get-ChildItem .workbuddy/tmp,pc/rua_esp/runs -Filter manifest.json -File -Recurse | Select-String 'esp_observation_session_v1' | Select-Object -ExpandProperty Path
+$session = '.workbuddy/tmp/observation_fp/verify/recorded_session'
+$frame = 'twin-000002'
+& "$env:USERPROFILE\.local\bin\uv.exe" run --python 3.12 --with opencv-python python -B -X utf8 -c "import sys, json; sys.path.insert(0,'pc/rua_esp'); import observation as o
+s = o.ReplayFrameSource(sys.argv[1], depth_enabled=False)
+s.seek(frame_id=sys.argv[2])
+u = o.ObservationUnit(s)
+view = u.look('rgb')
+assert view.get('frame_id') == sys.argv[2], view
+print(view['frame_id'], json.dumps(u.locate(text=sys.argv[3]), ensure_ascii=False))" $session $frame '红色方块'
+```
+
+预期打印指定帧号和回执。示例问法仅检查接口。若回执为 `calibration_mismatch`，保留拒绝原因，不改标定绕过检查。`2d_only` 仍须对原图验明目标。无会话时可先做静态图指认，不能伪造会话、深度或工具结果。按架构第 5.2 节和第 7 节交接以下数据，优先沿用已有记录。
+
+- **输入**　每例写明用例号、来源会话、按时间排序的帧号与图像路径、图像摘要、原话、回执来源。另存评分表，模型不可见答案、文件名提示和未来事件。旧报告只能用于定位原始材料，先核对请求、回复与原图。
+- **同帧调用**　两分支各自读取同一帧。I2 可用 `vlm_judge.py:ask` 发图，保留原始输出。按实际缩放与裁剪还原原图像素后调用 `u.locate(point=[u_px,v_px])` 或 `u.locate(box=[x0,y0,x1,y1])`。格式不明、越界或拒答须原样记录，不代填正确点。用例号、帧号、图像摘要及原话一致才配对。
+- **反馈**　I3 每轮先保存模型决定，再用 `seek(frame_id=...)` 和 `look` 读下一帧或提供对应回执。只记录运动意图。若录制的回执对应另一动作，标为不匹配，不能据此推断当前决定的执行结果。
+
 ## 一条命令运行固定策略抓取演示
 
 ```bash
