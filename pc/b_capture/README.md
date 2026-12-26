@@ -12,6 +12,7 @@
 | 640×480 出厂内参 `calibration_id=astra_pro_plus_060F`，`astra_color` 模式含彩色畸变；1080p 内参未标定，不得用 fx×3 | `pc/calibration/astra_pro_plus_060F.json`、`ASTRA_CAMERA.md` 第三节 |
 | PC 上深度相对彩色水平镜像，必须翻回；深度与彩色无硬件帧同步，按同一时钟域最近邻配对（PC 直连默认 0.02 s） | `ASTRA_CAMERA.md` 第四节、`tools/astra/record_sequence.py`；**Android OpenNI 是否同样镜像待实机核验** |
 | Android 侧已有 OpenNI 2.3.0.85 SDK（含 `openni2.3.jar`、`libuvc2-release.aar`、arm64-v8a/armeabi-v7a 原生库）；S22+ Android 16 曾运行修补版官方 demo，深度/IR/UVC 彩色可分别显示，但双流同时配对、转米、恢复与帧率未验证 | `ASTRA_CAMERA.md` 第五节、`.workbuddy/memory/archive_ASTRA_CAMERA_20261212.md` 第三/六节 |
+| OTG 直连已由项目主人确认在旧 demo 取流中可用（2026-12-26）；单口 Host、相机供电、手机充电并发仍须分别实测 | 项目主人确认；`GOOSE_ARCHITECTURE.md` 第 4 节第 5 步 |
 | 回放会话 `esp_observation_session_v1`：`manifest.json` + `frames/*.png` + `frames/*.npy`（float32 米），逐帧 `rgb_sha256`，`T_base_from_optical=null` 时拒绝发布车身三维点 | `pc/rua_esp/observation.py` 的 `ReplayFrameSource`、`record_replay_session`、`_validate_extrinsics` |
 | 无安装外参独立验证前，不得发布实机车身三维点；观测时效自采集时刻起算，设备时钟与手机单调时钟不能直接相减 | `FACTS.md`「只读观测」、`GOOSE_ARCHITECTURE.md` 第 6 节 |
 
@@ -52,21 +53,21 @@ export ANDROID_HOME="A:/Develop/esp-robot/.workbuddy/tmp/b-prep/toolchain/androi
 ```bash
 pc/b_capture/install_apk.bat [手机IP:5555]
 ```
-USB 连接时省略参数；无线 adb 传 `192.168.0.98:5555`（历史地址，需现场确认）。
+不预设手机地址：省略参数时直接读取 `adb devices` 当前设备；无线 adb 可传具体 `IP:端口`。
 
 ### 3. 一键启动 PC 接收
 
 ```bash
 pc/b_capture/start_capture.bat
 ```
-脚本打印本机局域网 IP 并启动接收端，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
-在手机 Goose Capture 中填入该 IP、端口 8898，选择模式后点「开始采集」。
+脚本自动上报本机局域网 IP 并启动接收端，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
+手机端 `hello` 自报型号、Android 版本与 ABI（无需手填）。在手机 Goose Capture 中填入 PC 上报的 IP、端口 8898，选择模式后点「开始采集」。
 
 - B1：不勾选「同时采集 RGB-D」，仅 RGB；录到的会话即可直接供任务 I 开发/留出评测。
   ```bash
   python pc/rua_esp/verify_gp.py   # 或按 pc/rua_esp/README.md 用 ReplayFrameSource 打开该会话
   ```
-- B2：勾选「同时采集 RGB-D」，首次先在手机填 `depth_mirror=unknown`，用 PC `--depth-mirror` 指定纠正；确认 Android 镜像方向后可固定手机设置。
+- B2：勾选「同时采集 RGB-D」，首次手机填 `depth_mirror=unknown`，PC 先用 `--depth-mirror none` 录一段与 PC 直连同场景对照，确认 Android 深度镜像方向与配对时差后再固定设置与 `--pair-tolerance`。
 - 停止：手机点「停止采集」或 PC 按 Ctrl+C；两者都会正常收尾写 `manifest.json`。
 
 软件自测（合成帧，不替代真机）：`python pc/b_capture/verify_receiver.py`。
@@ -97,6 +98,8 @@ pc/b_capture/start_capture.bat
 - [ ] 电机停止与运行时各测一次是否掉 USB；单 USB-C 口 Host / 相机供电 / 手机充电三项分别实测
 - [ ] `telemetry.jsonl` 与帧时间轴、底盘/臂网关遥测（如同时录制）关联核对
 
-### 安全边界
-- [ ] 移动采集不启用手机推理、自动导航与运动控制；若机器人同时移动，遵守 `CONTROL_BASELINE.md`、`STOP_BEHAVIOR.md` 与 `GOOSE_ARCHITECTURE.md` 第 3.3 节，保留人工急停与断能方式
+### 安全边界（首轮采用随车移动采集，项目主人 2026-12-26 确认）
+- [ ] 手机端不启用模型推理、自动导航与运动控制；机器人移动由既有人工/控制台链路按 `CONTROL_BASELINE.md`、`STOP_BEHAVIOR.md` 与 `GOOSE_ARCHITECTURE.md` 第 3.3 节执行，保留人工急停与断能方式
+- [ ] 随车移动时确认相机支架与 USB 线固定、不缠绕履带/机械臂；采集前先验证 OTG 直连在静止与电机运行两种状态下是否掉 USB
+- [ ] 移动状态下的时间关联：本版仅记录 `wall_clock_ms` 与手机遥测，车身位姿/关节遥测与帧的精确关联待 B3 接入；在独立外参验证前不发布实机车身三维点
 - [ ] 大录像与厂商库不入库；会话放 `.workbuddy/tmp/b_sessions/`，按架构第 6 节另管长期留存
