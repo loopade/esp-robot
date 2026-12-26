@@ -81,7 +81,7 @@ public class CaptureActivity extends Activity {
         previewView.setKeepScreenOn(true);
         registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         startButton.setOnClickListener(v -> {
-            if (sender == null) {
+            if (rgb == null && depth == null) {
                 startCapture();
             } else {
                 stopCapture();
@@ -91,7 +91,8 @@ public class CaptureActivity extends Activity {
             if (sender == null) {
                 hostEdit.setText(host);
                 portEdit.setText(String.valueOf(port));
-                statusView.setText("已发现 PC " + host + ":" + port + "，可点「开始采集」");
+                connectSender(host, port);
+                statusView.setText("已发现 PC " + host + ":" + port + "，等待 PC 开始采集");
             }
         }));
     }
@@ -99,12 +100,30 @@ public class CaptureActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopCapture();
+        if (sender != null) {
+            sender.close();
+            sender = null;
+        }
         if (discovery != null) {
             discovery.close();
             discovery = null;
         }
         unregisterReceiver(batteryReceiver);
         super.onDestroy();
+    }
+
+    private void connectSender(String host, int port) {
+        if (sender != null) return;
+        String sessionId = "b-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        sender = new FrameSender(host, port > 0 ? port : DEFAULT_PORT, sessionId,
+                cmd -> runOnUiThread(() -> {
+                    if ("start".equals(cmd)) {
+                        startCapture();
+                    } else if ("stop".equals(cmd)) {
+                        stopCapture();
+                    }
+                }));
+        sender.hello(deviceInfo());
     }
 
     private void startCapture() {
@@ -120,12 +139,13 @@ public class CaptureActivity extends Activity {
             Toast.makeText(this, "端口无效", Toast.LENGTH_SHORT).show();
             return;
         }
+        connectSender(host, port);
         String mirrorRaw = mirrorEdit.getText().toString().trim().toLowerCase(Locale.ROOT);
         final String mirror = mirrorRaw.equals("none") || mirrorRaw.equals("horizontal")
                 ? mirrorRaw : "unknown";
+        if (rgb != null || depth != null) return;
         String sessionId = "b-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        sender = new FrameSender(host, port > 0 ? port : DEFAULT_PORT, sessionId);
-        sender.hello(deviceInfo());
+        sender.resetSession(sessionId, deviceInfo());
         startedAtNs = SystemClock.elapsedRealtimeNanos();
 
         SurfaceTexture surface = previewView.getSurfaceTexture();
@@ -133,7 +153,7 @@ public class CaptureActivity extends Activity {
             previewView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(SurfaceTexture s, int w, int h) {
-                    if (sender != null) {
+                    if (rgb == null && depth == null) {
                         createSources(s, mirror);
                     }
                 }
@@ -179,12 +199,12 @@ public class CaptureActivity extends Activity {
             rgb.shutdown();
             rgb = null;
         }
-        if (sender != null) {
-            sender.close();
-            sender = null;
-        }
         if (startButton != null) {
             startButton.setText("开始采集");
+        }
+        if (sender != null) {
+            sender.hello(deviceInfo());
+            statusView.setText("已连接 " + sender.status() + "，等待 PC 开始采集");
         }
     }
 
@@ -194,9 +214,11 @@ public class CaptureActivity extends Activity {
             o.put("phone", Build.MODEL);
             o.put("android", Build.VERSION.RELEASE);
             o.put("abi", Build.SUPPORTED_ABIS[0]);
-            o.put("app", "esp_robot_capture 0.1.0");
+            o.put("app", "esp_robot_capture 0.2.0");
             o.put("mode", depthCheck.isChecked() ? "rgbd" : "rgb");
             o.put("depth_mirror", mirrorEdit.getText().toString().trim().toLowerCase(Locale.ROOT));
+            o.put("remote_control", true);
+            o.put("capture_active", rgb != null || depth != null);
         } catch (JSONException e) {
             Log.w(TAG, "deviceInfo", e);
         }
@@ -210,6 +232,10 @@ public class CaptureActivity extends Activity {
         long rgbFrames = rgb == null ? 0 : rgb.frames();
         long depthFrames = depth == null ? 0 : depth.frames();
         double sec = Math.max(0.001, (SystemClock.elapsedRealtimeNanos() - startedAtNs) / 1e9);
+        if (rgb == null && depth == null) {
+            statusView.setText("已连接 " + sender.status() + "，等待 PC 开始采集");
+            return;
+        }
         JSONObject telemetry = new JSONObject();
         try {
             telemetry.put("rgb_fps", (rgbFrames - lastRgbFrames));

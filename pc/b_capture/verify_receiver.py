@@ -16,6 +16,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import zlib
 
 import cv2
@@ -168,6 +170,111 @@ def check_discovery():
     print('[PASS] 手机自报 probe 与 PC 自动发现应答 offer（含非本服务包过滤）')
 
 
+def http_req(port, path, body=None):
+    data = json.dumps(body).encode('utf-8') if body is not None else None
+    req = urllib.request.Request('http://127.0.0.1:%d%s' % (port, path), data=data,
+                                 headers={'Content-Type': 'application/json'} if data else {})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def remote_hello(session_id, active):
+    device = {'mode': 'rgb', 'phone': 'synthetic', 'remote_control': True,
+              'capture_active': active}
+    return make_msg({
+        'schema': receiver.WIRE_SCHEMA, 'kind': 'hello', 'session_id': session_id,
+        'generation': 1, 'seq': 0, 'captured_at_ns': 0, 'wall_clock_ms': 0,
+    }, json.dumps(device).encode('utf-8'))
+
+
+def check_remote_control(base):
+    """PC 网页远程启停、预览与会话轮换（含根假设失败检查）。"""
+    out = os.path.join(base, 'remote')
+    port = 21000 + (os.getpid() % 1000)
+    preview_port = port + 1
+    stop = threading.Event()
+    writer = receiver.SessionWriter(out, receiver.DEFAULT_CALIBRATION)
+    bridge = receiver.CaptureBridge(writer, receiver.DEFAULT_CALIBRATION, 'auto', False)
+    srv, _ = receiver.start_preview_http(bridge, '127.0.0.1', preview_port)
+    t = threading.Thread(target=receiver.run_server,
+                         args=(writer, '127.0.0.1', port, 0.02, 0, 0.0, stop, bridge),
+                         daemon=True)
+    t.start()
+    try:
+        for _ in range(50):
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.02)
+
+        code, _ = http_req(preview_port, '/api/control', {'action': 'start'})
+        assert code == 409, code  # 手机未连接时必须拒绝
+
+        with socket.create_connection(('127.0.0.1', port), timeout=3) as phone:
+            phone.settimeout(3)
+            reader = phone.makefile('rb')
+            phone.sendall(remote_hello('syn-remote-1', False))
+            for _ in range(50):
+                code, body = http_req(preview_port, '/api/status')
+                st = json.loads(body)
+                if st['connected'] and st['remote_control']:
+                    break
+                time.sleep(0.02)
+            assert st['connected'] and st['remote_control'] and not st['capture_active'], st
+
+            code, body = http_req(preview_port, '/api/control', {'action': 'start'})
+            assert code == 200, (code, body)
+            assert json.loads(reader.readline()) == {'cmd': 'start'}
+
+            phone.sendall(remote_hello('syn-remote-1', True))
+            phone.sendall(rgb_msg(1, 4_000_000_000))
+            for _ in range(50):
+                code, body = http_req(preview_port, '/api/status')
+                st = json.loads(body)
+                if st['preview_available']:
+                    break
+                time.sleep(0.02)
+            assert st['preview_available'] and st['capture_active'] and st['frames'] >= 1, st
+            first_dir = st['session_dir']
+
+            code, jpeg = http_req(preview_port, '/api/preview.jpg')
+            assert code == 200 and len(jpeg) > 100, code
+            img = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+            assert img is not None and img.shape[:2] == (480, 640)
+
+            code, body = http_req(preview_port, '/api/control', {'action': 'stop'})
+            assert code == 200, (code, body)
+            assert json.loads(reader.readline()) == {'cmd': 'stop'}
+
+            code, body = http_req(preview_port, '/api/control', {'action': 'bogus'})
+            assert code == 409, code  # 非法命令必须拒绝
+
+            code, body = http_req(preview_port, '/api/control', {'action': 'start'})
+            assert code == 200, (code, body)
+            assert json.loads(reader.readline()) == {'cmd': 'start'}
+            for _ in range(50):
+                code, body = http_req(preview_port, '/api/status')
+                st = json.loads(body)
+                if st['session_dir'] != first_dir:
+                    break
+                time.sleep(0.02)
+            assert st['session_dir'] != first_dir, '远程再次开始应轮换到新会话目录'
+            phone.sendall(remote_hello('syn-remote-2', True))
+            phone.sendall(rgb_msg(2, 5_000_000_000))
+            time.sleep(0.2)
+        print('[PASS] PC 网页远程启停、实时 JPEG 预览、非法命令拒绝与会话轮换')
+    finally:
+        stop.set()
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=3)
+        bridge.writer.finish()
+
+
 def main():
     base = tempfile.mkdtemp(prefix='b_capture_verify_')
     try:
@@ -231,6 +338,7 @@ def main():
         print('[PASS] 反例拒绝：标定ID/尺寸/CRC/深度尺寸错误共 4 条全部拒绝')
 
         check_discovery()
+        check_remote_control(base)
 
         print('全部软件自测通过；该结果不替代 S22+ 真实设备验收。')
         return 0

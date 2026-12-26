@@ -3,8 +3,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     env,
-    io::{self, Read},
-    net::{Ipv4Addr, UdpSocket},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, TcpStream, UdpSocket},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,6 +15,8 @@ const MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 42, 99);
 const CONTROL_DESTINATION: &str = "239.255.42.99:4210";
 const TELEMETRY_BIND: &str = "0.0.0.0:4211";
 const WEB_BIND: &str = "127.0.0.1:8080";
+/// 任务 B 采集接收端的本机预览/命令代理目标；不接受网页传入的 host，避免任意 host 转发。
+const CAPTURE_BASE: &str = "127.0.0.1:8899";
 const DISCOVERY_BIND: &str = "0.0.0.0:4209";
 /// 固件下载单独开一个对外端口：控制面继续只监听 127.0.0.1，局域网只能拿到镜像。
 const FIRMWARE_BIND: &str = "0.0.0.0:8081";
@@ -281,6 +283,55 @@ fn json_response(value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_header(header("Content-Type", "application/json; charset=utf-8"))
 }
 
+fn capture_proxy(method: &str, path: &str, body: Option<&[u8]>) -> io::Result<(u16, String, Vec<u8>)> {
+    let mut stream = TcpStream::connect(CAPTURE_BASE)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {CAPTURE_BASE}\r\nConnection: close\r\n"
+    );
+    if let Some(bytes) = body {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            bytes.len()
+        ));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    if let Some(bytes) = body {
+        stream.write_all(bytes)?;
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad HTTP response"))?;
+    let text = String::from_utf8_lossy(&raw[..sep]);
+    let status = text
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(502);
+    let content_type = text
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("content-type:"))
+        .map(|line| line.split_once(':').unwrap().1.trim().to_string())
+        .unwrap_or_default();
+    Ok((status, content_type, raw[sep + 4..].to_vec()))
+}
+
+fn raw_response(status: u16, content_type: &str, body: Vec<u8>) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut response = Response::from_data(body).with_status_code(StatusCode(status));
+    if !content_type.is_empty() {
+        if let Ok(h) = Header::from_bytes("Content-Type", content_type) {
+            response = response.with_header(h);
+        }
+    }
+    response.with_header(header("Cache-Control", "no-store"))
+}
+
 /// 网页指明目标 IP 时只回那台臂的遥测；未指明时沿用旧行为回最新一份。
 fn selected_arm(state: &TelemetryState, host: Option<&str>) -> (Option<Value>, Option<u64>) {
     let entry = match host.filter(|host| !host.is_empty()) {
@@ -369,6 +420,42 @@ fn web() -> io::Result<()> {
                     "online": age.map(|value| value < 1000).unwrap_or(false) || !telemetry.devices.is_empty(),
                     "devices": telemetry.devices
                 })));
+            }
+            // 任务 B 采集预览与远程启停：只读代理到固定本机 8899，不转发任意 host。
+            (&Method::Get, "/api/capture/status") => match capture_proxy("GET", "/api/status", None) {
+                Ok((200, ct, body)) => {
+                    let _ = request.respond(raw_response(200, &ct, body));
+                }
+                _ => {
+                    let _ = request.respond(json_response(json!({
+                        "available": false, "connected": false, "remote_control": false,
+                        "capture_active": false, "frames": 0, "preview_available": false
+                    })));
+                }
+            },
+            (&Method::Get, "/api/capture/preview.jpg") => match capture_proxy("GET", "/api/preview.jpg", None) {
+                Ok((200, ct, body)) => {
+                    let _ = request.respond(raw_response(200, &ct, body));
+                }
+                _ => {
+                    let _ = request.respond(Response::empty(StatusCode(204)));
+                }
+            },
+            (&Method::Post, "/api/capture/control") => {
+                let mut body = Vec::new();
+                if request.as_reader().take(4096).read_to_end(&mut body).is_err() {
+                    let _ = request.respond(json_response(json!({"ok":false,"error":"read failed"})).with_status_code(StatusCode(400)));
+                    continue;
+                }
+                match capture_proxy("POST", "/api/control", Some(&body)) {
+                    Ok((status, ct, resp)) => {
+                        let _ = request.respond(raw_response(status, &ct, resp));
+                    }
+                    Err(error) => {
+                        eprintln!("Capture proxy error: {error}");
+                        let _ = request.respond(json_response(json!({"ok":false,"error":"采集接收端未就绪"})).with_status_code(StatusCode(502)));
+                    }
+                }
             }
             (&Method::Post, "/api/control") => {
                 let mut body = String::new();

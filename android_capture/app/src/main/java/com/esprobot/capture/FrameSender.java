@@ -6,10 +6,13 @@ import android.util.Log;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -21,28 +24,43 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** 单 TCP 连接发送帧；队列有界，满时丢最旧帧，避免积压和延迟无界增长。 */
+/** 单 TCP 长连接：发 esp_bcapture_v1 帧，并接收 PC 下发的一行 JSON 命令。 */
 final class FrameSender {
     private static final String TAG = "FrameSender";
     private static final int QUEUE_CAPACITY = 24;
 
+    interface CommandListener {
+        void onCommand(String cmd);
+    }
+
     private final String host;
     private final int port;
-    private final String sessionId;
+    private final CommandListener listener;
     private final BlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = Executors.newCachedThreadPool();
     private final Map<String, AtomicLong> seqByKind = new ConcurrentHashMap<>();
     private final AtomicInteger generation = new AtomicInteger(1);
     private final AtomicLong dropped = new AtomicLong();
     private final AtomicReference<String> status = new AtomicReference<>("idle");
     private final AtomicReference<JSONObject> deviceInfo = new AtomicReference<>();
+    private final AtomicReference<String> sessionId = new AtomicReference<>();
     private volatile boolean running = true;
+    private volatile Socket socket;
 
-    FrameSender(String host, int port, String sessionId) {
+    FrameSender(String host, int port, String sessionId, CommandListener listener) {
         this.host = host;
         this.port = port;
-        this.sessionId = sessionId;
-        worker.execute(this::loop);
+        this.sessionId.set(sessionId);
+        this.listener = listener;
+        worker.execute(this::writeLoop);
+    }
+
+    /** 远程/本地每次开始采集时换新会话号，便于 PC 端分会话落盘。 */
+    void resetSession(String id, JSONObject info) {
+        sessionId.set(id);
+        generation.set(1);
+        seqByKind.clear();
+        hello(info);
     }
 
     void nextGeneration() {
@@ -133,11 +151,15 @@ final class FrameSender {
     void close() {
         running = false;
         bye();
+        Socket s = socket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
         worker.shutdownNow();
     }
 
     private JSONObject header(String kind) throws JSONException {
-        return CaptureProtocol.header(kind, sessionId, generation.get(),
+        return CaptureProtocol.header(kind, sessionId.get(), generation.get(),
                 seqByKind.computeIfAbsent(kind, k -> new AtomicLong()).incrementAndGet(),
                 SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis());
     }
@@ -155,59 +177,86 @@ final class FrameSender {
         }
     }
 
-    private void loop() {
+    private void writeLoop() {
         while (running) {
+            Socket current = null;
             try {
-                byte[] wire = queue.poll(500, TimeUnit.MILLISECONDS);
-                if (wire == null) {
-                    continue;
+                current = new Socket();
+                socket = current;
+                current.connect(new InetSocketAddress(host, port), 3000);
+                current.setTcpNoDelay(true);
+                current.setKeepAlive(true);
+                status.set("connected " + host + ":" + port);
+                OutputStream out = current.getOutputStream();
+                // 连接建立即发 hello，不等待出帧，这样 PC 网页可在采集未开始时远程下发 start。
+                JSONObject info = deviceInfo.get();
+                if (info != null) {
+                    JSONObject h = new JSONObject();
+                    h.put("schema", CaptureProtocol.SCHEMA);
+                    h.put("kind", "hello");
+                    h.put("session_id", sessionId.get());
+                    h.put("generation", generation.get());
+                    h.put("seq", 0);
+                    h.put("captured_at_ns", SystemClock.elapsedRealtimeNanos());
+                    h.put("wall_clock_ms", System.currentTimeMillis());
+                    out.write(CaptureProtocol.frame(h, info.toString().getBytes("UTF-8")));
                 }
-                try (Socket socket = new Socket()) {
-                    socket.connect(new InetSocketAddress(host, port), 3000);
-                    socket.setTcpNoDelay(true);
-                    status.set("connected " + host + ":" + port);
-                    OutputStream out = socket.getOutputStream();
-                    JSONObject info = deviceInfo.get();
-                    if (info != null) {
-                        try {
-                            JSONObject h = new JSONObject();
-                            h.put("schema", CaptureProtocol.SCHEMA);
-                            h.put("kind", "hello");
-                            h.put("session_id", sessionId);
-                            h.put("generation", generation.get());
-                            h.put("seq", 0);
-                            h.put("captured_at_ns", SystemClock.elapsedRealtimeNanos());
-                            h.put("wall_clock_ms", System.currentTimeMillis());
-                            out.write(CaptureProtocol.frame(h, info.toString().getBytes("UTF-8")));
-                        } catch (JSONException e) {
-                            Log.w(TAG, "reconnect hello", e);
-                        }
-                    }
-                    // 先发当前帧，再消费后续帧；断线时队首帧丢弃后重连。
-                    out.write(wire);
-                    while (running) {
-                        byte[] next = queue.poll(1000, TimeUnit.MILLISECONDS);
-                        if (next == null) {
-                            // 保活探测：写不出去会抛异常触发重连。
-                            out.flush();
-                            continue;
-                        }
-                        out.write(next);
-                    }
-                } catch (IOException e) {
-                    status.set("reconnecting: " + e.getMessage());
-                    queue.poll(); // 丢弃断线期间积压的旧帧
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
-                    }
+                final Socket active = current;
+                if (running) {
+                    worker.execute(() -> readCommands(active));
                 }
+                while (running) {
+                    byte[] next = queue.poll(500, TimeUnit.MILLISECONDS);
+                    if (next == null) {
+                        out.flush();
+                        continue;
+                    }
+                    out.write(next);
+                }
+                return;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
+            } catch (IOException | JSONException e) {
+                if (!running) break;
+                status.set("reconnecting: " + e.getMessage());
+                queue.poll();
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            } finally {
+                if (current != null) {
+                    try { current.close(); } catch (IOException ignored) {}
+                }
             }
         }
         status.set("stopped");
+    }
+
+    /** PC -> 手机的命令为一行紧凑 JSON：{"cmd":"start"} 或 {"cmd":"stop"}。 */
+    private void readCommands(Socket current) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(current.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while (running && !current.isClosed() && (line = reader.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                try {
+                    JSONObject cmd = new JSONObject(line);
+                    String action = cmd.optString("cmd", "");
+                    if (action.equals("start") || action.equals("stop")) {
+                        listener.onCommand(action);
+                    } else {
+                        Log.w(TAG, "unknown command: " + action);
+                    }
+                } catch (JSONException e) {
+                    Log.w(TAG, "bad command: " + line);
+                }
+            }
+        } catch (IOException e) {
+            if (running) Log.w(TAG, "command read", e);
+        }
     }
 }

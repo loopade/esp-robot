@@ -9,7 +9,9 @@ esp_observation_session_v1：manifest.json + frames/*.png + frames/*.npy。
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
+import http.server
 import json
 import os
 import signal
@@ -285,6 +287,175 @@ class SessionWriter:
         return self.stats
 
 
+class CaptureBridge:
+    """TCP 采集线程与本地预览/控制 HTTP 之间的共享状态。
+
+    写会话目录只在 TCP 线程执行，HTTP 线程只读状态或投递命令，避免帧写入竞态。
+    """
+    def __init__(self, writer, calibration, depth_mirror, tum):
+        self.lock = threading.Lock()
+        self.writer = writer
+        self.calibration = calibration
+        self.depth_mirror = depth_mirror
+        self.tum = tum
+        self.conn = None
+        self.remote_control = False
+        self.capture_active = False
+        self.latest_jpeg = None
+        self.latest_at = 0.0
+        self.latest_header = None
+        self.pending_command = None
+
+    def set_conn(self, conn):
+        with self.lock:
+            self.conn = conn
+            if conn is None:
+                self.remote_control = False
+                self.capture_active = False
+
+    def set_preview(self, jpeg, header):
+        with self.lock:
+            self.latest_jpeg = jpeg
+            self.latest_at = time.monotonic()
+            self.latest_header = header
+
+    def set_hello(self, header, payload):
+        try:
+            device = json.loads(payload.decode('utf-8')) if payload else {}
+        except Exception:
+            device = {}
+        with self.lock:
+            self.remote_control = bool(device.get('remote_control'))
+            self.capture_active = bool(device.get('capture_active'))
+
+    def request(self, action):
+        with self.lock:
+            if action not in ('start', 'stop'):
+                return False, 'action must be start or stop'
+            if self.conn is None:
+                return False, '手机未连接'
+            if not self.remote_control:
+                return False, '手机端不支持远程控制'
+            self.pending_command = action
+            return True, ''
+
+    def take_command(self):
+        with self.lock:
+            cmd = self.pending_command
+            self.pending_command = None
+            return cmd
+
+    def rotate_session(self):
+        """远程开始时切换到一个新的空会话目录；首次开始可复用初始目录。"""
+        current = self.writer
+        if not current.frames and not current.hello:
+            return current.out_dir
+        current.finish()
+        parent = os.path.dirname(os.path.abspath(current.out_dir))
+        stamp = datetime.datetime.now().strftime('b-%Y%m%d-%H%M%S')
+        candidate = os.path.join(parent, stamp)
+        n = 2
+        while os.path.exists(candidate):
+            candidate = os.path.join(parent, '%s-%d' % (stamp, n))
+            n += 1
+        self.writer = SessionWriter(candidate, self.calibration,
+                                    self.depth_mirror, self.tum)
+        return self.writer.out_dir
+
+    def status(self):
+        with self.lock:
+            w = self.writer
+            age_ms = None if self.latest_jpeg is None else int((time.monotonic() - self.latest_at) * 1000)
+            return {
+                'connected': self.conn is not None,
+                'remote_control': self.remote_control,
+                'capture_active': self.capture_active,
+                'session_id': w.stats.get('hello_session'),
+                'session_dir': w.out_dir,
+                'frames': len(w.frames),
+                'latest_age_ms': age_ms,
+                'preview_available': self.latest_jpeg is not None and age_ms < 3000,
+                'hello': w.stats.get('hello_device'),
+                'stats': dict(w.stats),
+                'pending_command': self.pending_command,
+            }
+
+    def preview(self):
+        with self.lock:
+            if self.latest_jpeg is None or time.monotonic() - self.latest_at > 3.0:
+                return None
+            return self.latest_jpeg
+
+
+class _PreviewHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split('?', 1)[0]
+        bridge = self.server.bridge
+        if path == '/api/status':
+            self._json(bridge.status())
+        elif path == '/api/preview.jpg':
+            jpeg = bridge.preview()
+            if jpeg is None:
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(jpeg)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(jpeg)
+        else:
+            self._json({'error': 'not found'}, 404)
+
+    def do_POST(self):
+        path = self.path.split('?', 1)[0]
+        bridge = self.server.bridge
+        if path != '/api/control':
+            self._json({'error': 'not found'}, 404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            body = json.loads(self.rfile.read(min(length, 4096)).decode('utf-8'))
+        except Exception:
+            self._json({'ok': False, 'error': 'invalid json'}, 400)
+            return
+        action = body.get('action') if isinstance(body, dict) else None
+        ok, msg = bridge.request(action)
+        if not ok:
+            self._json({'ok': False, 'error': msg}, 409)
+        else:
+            self._json({'ok': True, 'sent': action})
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def start_preview_http(bridge, host, port):
+    """仅监听本机回环地址；控制中心经固定同源代理访问，不向局域网开放写接口。"""
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = Server((host, port), _PreviewHandler)
+    srv.bridge = bridge
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    print('[预览] 本机 http://%s:%d/api/status' % (host, port), flush=True)
+    return srv, thread
+
+
 def local_ip_towards(peer_ip):
     """取与手机同网段的本机 IPv4；不依赖外网或 8.8.8.8 路由。"""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -332,7 +503,10 @@ def discovery_loop(discovery_port, tcp_port, stop_event, discovered=None):
         sock.close()
 
 
-def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_event):
+def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_event, bridge=None):
+    if bridge is None:
+        bridge = CaptureBridge(writer, DEFAULT_CALIBRATION, 'auto', False)
+    W = lambda: bridge.writer
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((host, port))
@@ -349,7 +523,8 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                     break
                 continue
             print('[接收] 已连接 %s' % (addr,), flush=True)
-            conn.settimeout(0.5)
+            conn.settimeout(0.2)
+            bridge.set_conn(conn)
             pending_rgb = None  # (arrival_perf_s, ns, header, rgb)
             pending_depth = None  # (arrival_perf_s, ns, header, depth)
             expiry_s = max(0.08, pair_tolerance * 3)
@@ -359,17 +534,31 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                 now = time.perf_counter()
                 if pending_rgb is not None and now - pending_rgb[0] > expiry_s:
                     _, _, rh, rgb = pending_rgb
-                    writer.stats['pair_timeout'] += 1
-                    writer.write_pair(rgb, rh, None, None, reason='pair_timeout')
+                    W().stats['pair_timeout'] += 1
+                    W().write_pair(rgb, rh, None, None, reason='pair_timeout')
                     pending_rgb = None
                 if pending_depth is not None and now - pending_depth[0] > expiry_s:
                     pending_depth = None
 
             try:
                 while not stop_event.is_set():
+                    # PC 网页下发的 start/stop：先轮换会话再发命令，避免前几帧落入旧目录
+                    cmd = bridge.take_command()
+                    if cmd is not None:
+                        try:
+                            if cmd == 'start':
+                                new_dir = bridge.rotate_session()
+                                conn.sendall(b'{"cmd":"start"}\n')
+                                print('[命令] 远程开始采集，会话 %s' % new_dir, flush=True)
+                            else:
+                                conn.sendall(b'{"cmd":"stop"}\n')
+                                W().finish()
+                                print('[命令] 远程停止采集', flush=True)
+                        except OSError as e:
+                            print('[命令] 下发失败: %s' % e, flush=True)
                     if seconds and time.monotonic() - t0 > seconds:
                         break
-                    if max_frames and len(writer.frames) >= max_frames:
+                    if max_frames and len(W().frames) >= max_frames:
                         break
                     try:
                         msg = read_message(conn)
@@ -377,67 +566,69 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         flush_expired()
                         continue
                     except (ValueError, json.JSONDecodeError, zlib.error) as e:
-                        writer.stats['reject'] += 1
+                        W().stats['reject'] += 1
                         print('[拒绝] %s' % e, flush=True)
                         continue
                     except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as e:
                         print('[接收] 连接中断（继续等待重连）: %s' % e, flush=True)
-                        writer._write_manifest()
+                        W()._write_manifest()
                         break
                     if msg is None:
                         break
                     header, payload = msg
                     if header.get('schema') != WIRE_SCHEMA:
-                        writer.stats['reject'] += 1
+                        W().stats['reject'] += 1
                         print('[拒绝] schema 不符: %s' % header.get('schema'), flush=True)
                         continue
                     kind = header.get('kind')
                     if kind == 'hello':
-                        writer.set_hello(header, payload)
+                        W().set_hello(header, payload)
+                        bridge.set_hello(header, payload)
                         print('[会话] %s  device=%s' % (
-                            header.get('session_id'), writer.stats.get('hello_device')), flush=True)
+                            header.get('session_id'), W().stats.get('hello_device')), flush=True)
                         continue
                     if kind == 'bye':
-                        writer._write_manifest()
+                        W()._write_manifest()
                         break
                     if kind == 'telemetry':
-                        writer.write_telemetry(header, payload)
+                        W().write_telemetry(header, payload)
                         continue
                     if kind == 'rgb':
-                        writer.stats['rgb_rx'] += 1
+                        W().stats['rgb_rx'] += 1
                         try:
-                            rgb = writer.decode_rgb(header, payload)
+                            rgb = W().decode_rgb(header, payload)
                         except (ValueError, cv2.error) as e:
-                            writer.stats['reject'] += 1
+                            W().stats['reject'] += 1
                             print('[拒绝 RGB] %s' % e, flush=True)
                             continue
+                        bridge.set_preview(payload, header)
                         ns = int(header.get('captured_at_ns', 0))
                         arrival = time.perf_counter()
-                        mode = (writer.hello or {}).get('mode', 'rgb')
+                        mode = (W().hello or {}).get('mode', 'rgb')
                         if mode == 'rgb':
-                            writer.write_pair(rgb, header, None, None,
-                                              reason='depth_not_recorded')
+                            W().write_pair(rgb, header, None, None,
+                                           reason='depth_not_recorded')
                         else:
                             if pending_depth is not None:
                                 _, dns, dh, dep = pending_depth
                                 if abs(dns - ns) <= pair_tolerance * 1e9:
-                                    writer.write_pair(rgb, header, dep, dh,
-                                                      pair_delta_s=abs(dns - ns) / 1e9)
+                                    W().write_pair(rgb, header, dep, dh,
+                                                   pair_delta_s=abs(dns - ns) / 1e9)
                                     pending_depth = None
                                     continue
-                                writer.stats['pair_timeout'] += 1
-                                writer.write_pair(rgb, header, None, None,
-                                                  reason='pair_timeout')
+                                W().stats['pair_timeout'] += 1
+                                W().write_pair(rgb, header, None, None,
+                                               reason='pair_timeout')
                                 pending_depth = None
                             else:
                                 pending_rgb = (arrival, ns, header, rgb)
                         continue
                     if kind == 'depth':
-                        writer.stats['depth_rx'] += 1
+                        W().stats['depth_rx'] += 1
                         try:
-                            dep = writer.decode_depth(header, payload)
+                            dep = W().decode_depth(header, payload)
                         except (ValueError, zlib.error) as e:
-                            writer.stats['reject'] += 1
+                            W().stats['reject'] += 1
                             print('[拒绝深度] %s' % e, flush=True)
                             continue
                         ns = int(header.get('captured_at_ns', 0))
@@ -445,21 +636,22 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         if pending_rgb is not None:
                             _, rns, rh, rgb = pending_rgb
                             if abs(rns - ns) <= pair_tolerance * 1e9:
-                                writer.write_pair(rgb, rh, dep, header,
-                                                  pair_delta_s=abs(rns - ns) / 1e9)
+                                W().write_pair(rgb, rh, dep, header,
+                                               pair_delta_s=abs(rns - ns) / 1e9)
                                 pending_rgb = None
                                 continue
-                            writer.stats['pair_timeout'] += 1
-                            writer.write_pair(rgb, rh, None, None, reason='pair_timeout')
+                            W().stats['pair_timeout'] += 1
+                            W().write_pair(rgb, rh, None, None, reason='pair_timeout')
                             pending_rgb = None
                         pending_depth = (arrival, ns, header, dep)
                         continue
-                    writer.stats['reject'] += 1
+                    W().stats['reject'] += 1
                     print('[拒绝] 未知 kind: %s' % kind, flush=True)
             finally:
                 if pending_rgb is not None:
                     _, _, rh, rgb = pending_rgb
-                    writer.write_pair(rgb, rh, None, None, reason='pair_timeout_on_close')
+                    W().write_pair(rgb, rh, None, None, reason='pair_timeout_on_close')
+                bridge.set_conn(None)
                 conn.close()
                 print('[接收] 连接关闭', flush=True)
         return 0
@@ -481,11 +673,16 @@ def main(argv=None):
     ap.add_argument('--discovery-port', type=int, default=DISCOVERY_PORT,
                     help='手机自动发现 UDP 端口，默认 4212')
     ap.add_argument('--no-discovery', action='store_true', help='关闭手机自动发现')
+    ap.add_argument('--preview-host', default='127.0.0.1',
+                    help='预览/控制 HTTP 绑定地址，默认仅本机回环')
+    ap.add_argument('--preview-port', type=int, default=8899,
+                    help='预览/控制 HTTP 端口，默认 8899；0 表示关闭')
     ap.add_argument('--max-frames', type=int, default=0)
     ap.add_argument('--seconds', type=float, default=0.0)
     args = ap.parse_args(argv)
 
     writer = SessionWriter(args.out, args.calibration, args.depth_mirror, args.tum)
+    bridge = CaptureBridge(writer, args.calibration, args.depth_mirror, args.tum)
     stop = threading.Event()
 
     def handle_sig(signum, frame):
@@ -502,14 +699,20 @@ def main(argv=None):
                 print('[发现] 不可用（可手填 PC IP 兜底）: %s' % e, flush=True)
         discovery_thread = threading.Thread(target=run_discovery, daemon=True)
         discovery_thread.start()
+    preview_srv = None
+    if args.preview_port > 0:
+        preview_srv, _ = start_preview_http(bridge, args.preview_host, args.preview_port)
     try:
         run_server(writer, args.host, args.port, args.pair_tolerance,
-                   args.max_frames, args.seconds, stop)
+                   args.max_frames, args.seconds, stop, bridge)
     finally:
         stop.set()
+        if preview_srv is not None:
+            preview_srv.shutdown()
+            preview_srv.server_close()
         if discovery_thread is not None:
             discovery_thread.join(timeout=2)
-        stats = writer.finish()
+        stats = bridge.writer.finish()
         print('[完成] %s' % json.dumps(stats, ensure_ascii=False), flush=True)
     return 0
 

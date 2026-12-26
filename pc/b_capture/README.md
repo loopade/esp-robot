@@ -19,7 +19,7 @@
 
 ## 协议 esp_bcapture_v1
 
-TCP 单连接（手机为客户端，PC 为服务端，默认端口 **8898**，与现有 8080/8081/8888/8890/8891/8899 不冲突）。每条消息：
+TCP 单连接（手机为客户端，PC 为服务端，默认端口 **8898**，与现有 8080/8081/8888/8890/8891 不冲突）。每条消息：
 
 ```
 magic(4B "ESPB") | header_len(u32 BE) | header(UTF-8 JSON) | payload | crc32(u32 BE, 覆盖 header+payload)
@@ -28,7 +28,11 @@ magic(4B "ESPB") | header_len(u32 BE) | header(UTF-8 JSON) | payload | crc32(u32
 header 必备字段：`schema`、`kind`(hello/rgb/depth/telemetry/bye)、`session_id`、`generation`（USB 代次）、`seq`、`captured_at_ns`（`SystemClock.elapsedRealtimeNanos()`，RGB/深度同域）、`wall_clock_ms`、`payload_len`。
 RGB 帧：`encoding=jpeg`，640×480，附 `calibration_id`、`width/height/stride`、`depth_mirror`。
 深度帧：`encoding=u16le_zlib`，640×480 uint16 毫米经 zlib level 1 无损压缩，附 `depth_units=mm`、`device_clock_ns`（仅记录，不用于配对）、`depth_mirror`。
-`hello` payload 含手机型号、Android 版本、ABI、采集模式；`telemetry` 每秒上报电量、温度、两路帧率、丢弃数与代次。
+`hello` payload 含手机型号、Android 版本、ABI、采集模式、`remote_control`、`capture_active`；`telemetry` 每秒上报电量、温度、两路帧率、丢弃数与代次。
+
+手机发现 PC 后即建立并维持 TCP 长连接（不等待出帧）。PC→手机命令在同一连接上以一行紧凑 JSON 发送：`{"cmd":"start"}` / `{"cmd":"stop"}`，与二进制 `ESPB` 帧互不混淆。手机收到后启停相机并回新 `hello` 更新 `session_id` 与 `capture_active`；PC 远程 `start` 时先轮换到新的空会话目录再下发命令。
+
+PC 接收端另开**仅绑定 127.0.0.1:8899** 的本地预览/控制 HTTP：`GET /api/status`、`GET /api/preview.jpg`（直接转发手机最新 JPEG，不重编码，超过 3 s 返回 204）、`POST /api/control {"action":"start"|"stop"}`。控制中心 `127.0.0.1:8080` 通过固定同源代理 `/api/capture/*` 访问它，不接受网页传入 host，不向局域网开放写接口。采集链路只读，不发送任何底盘/机械臂控制包，控制权仍由现有 Web 控制台独占（架构第 3.3 节）。
 
 PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；可选 `--tum` 同时导出 RTAB-Map 格式。
 
@@ -38,7 +42,7 @@ PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s
 
 1. 手机 App 启动后每 1 s 向 `239.255.42.99:4212` 发 `{"type":"bcapture_probe","schema":"esp_bcapture_v1","app":...,"phone":...,"android":...}`。
 2. PC 接收端监听该多播组，按来源地址用同网段本机 IP 单播回 `{"type":"bcapture_offer","schema":"esp_bcapture_v1","host":"<PC局域网IP>","port":8898}`（回到 probe 来源端口）。
-3. 手机自动把 `host:port` 填入界面并显示「已发现 PC」；点「开始采集」后建立 TCP 8898 连接，`hello` 自报型号、Android 版本与 ABI。手填地址仍保留为多播不可用时的兜底。
+3. 手机自动把 `host:port` 填入界面、建立 TCP 8898 长连接并发 `hello` 自报型号、Android 版本与 ABI；此后 **PC 网页可直接远程启停采集**，无需点手机屏幕。手填地址仍保留为多播不可用时的兜底，手机界面按钮仍可用于台架/手持操作。
 
 Android 侧持有 `WifiManager.MulticastLock`（`CHANGE_WIFI_MULTICAST_STATE` 权限）以接收多播应答；PC 侧可用 `--discovery-port` 改端口或 `--no-discovery` 关闭。
 
@@ -72,14 +76,22 @@ Android 无法让 App 自己安装自己，无线 adb 也须先有一次 USB 授
 ```bash
 pc/b_capture/start_capture.bat
 ```
-脚本启动接收端并打开自动发现，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。先在 PC 启动接收端，再打开手机 Goose Capture：App 会自动发现 PC 并填入地址与端口，选择模式后点「开始采集」即可；界面兜底显示本机 IP 供多播不可用时手填。
+脚本启动接收端、自动发现与本机 8899 预览服务，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
+
+**边采集边控制移动**（控制与观测都在 PC，符合架构第 3.3 节「手机屏幕不可见」）：
+
+1. 启动 PC 接收端 `pc/b_capture/start_capture.bat`；
+2. 启动控制中心 `A:\ct\x86_64-pc-windows-msvc\release\robot-control-center.exe web`（或 `cd pc/control_center && cargo run --release -- web`），浏览器打开 `http://127.0.0.1:8080`；
+3. 打开手机 Goose Capture，App 自动发现 PC 并建立长连接；网页「机器人视角与采集」卡片显示「已连接，等待开始」；
+4. 在网页点「开始采集」→ 手机启相机出帧、网页实时预览、PC 落盘；同时用同页底盘按钮或 Xbox 手柄控制移动；
+5. 点「停止采集」收尾写 `manifest.json`；急停只停设备、不中断采集记录。
 
 - B1：不勾选「同时采集 RGB-D」，仅 RGB；录到的会话即可直接供任务 I 开发/留出评测。
   ```bash
   python pc/rua_esp/verify_gp.py   # 或按 pc/rua_esp/README.md 用 ReplayFrameSource 打开该会话
   ```
 - B2：勾选「同时采集 RGB-D」，首次手机填 `depth_mirror=unknown`，PC 先用 `--depth-mirror none` 录一段与 PC 直连同场景对照，确认 Android 深度镜像方向与配对时差后再固定设置与 `--pair-tolerance`。
-- 停止：手机点「停止采集」或 PC 按 Ctrl+C；两者都会正常收尾写 `manifest.json`。
+- 停止：网页点「停止采集」、手机点「停止采集」或 PC 按 Ctrl+C；三者都会正常收尾写 `manifest.json`。
 
 软件自测（合成帧，不替代真机）：`python pc/b_capture/verify_receiver.py`。
 
@@ -93,6 +105,7 @@ pc/b_capture/start_capture.bat
 ### B1：RGB 采集、无线传输、PC 录制回放
 - [x] 先启 PC 接收端再开手机 App，手机自动显示「已发现 PC」并填对地址；PC 打印「手机自报」（真机核验）
 - [x] TCP 8898 连接、`hello` 设备信息解析、telemetry 与正常 `bye` 收尾写 `manifest.json` / `telemetry.jsonl`（真机核验，无相机帧）
+- [ ] 控制中心网页「机器人视角与采集」显示实时预览，远程「开始/停止采集」生效，采集期间底盘按钮与急停正常，且采集链路不占用底盘控制权
 - [ ] 手填兜底地址路径可用
 - [ ] 手机前台枚举 PID_050F 并授权，640×480 彩色出帧；确认红蓝色正常（若反色勾选 UV 互换）
 - [ ] PC 收到 RGB 帧并落盘 `manifest.json` + `frames/*.png`，`rgb_sha256` 校验通过
