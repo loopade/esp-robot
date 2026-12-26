@@ -14,6 +14,7 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -122,6 +123,7 @@ class SessionWriter:
         self.tum_rgb_lines = []
         self.tum_depth_lines = []
         self._last_manifest_write = 0
+        self.bytes_written = 0
 
     def set_hello(self, header, payload):
         try:
@@ -184,12 +186,15 @@ class SessionWriter:
             rgb_bytes = buf.tobytes()
         with open(os.path.join(self.out_dir, rgb_rel), 'wb') as f:
             f.write(rgb_bytes)
+        self.bytes_written += len(rgb_bytes)
         depth_rel = None
         valid_ratio = None
         if depth is not None:
             depth_rel = 'frames/%s.npy' % stem
-            with open(os.path.join(self.out_dir, depth_rel), 'wb') as f:
+            depth_path = os.path.join(self.out_dir, depth_rel)
+            with open(depth_path, 'wb') as f:
                 np.save(f, depth.astype(np.float32, copy=False))
+            self.bytes_written += os.path.getsize(depth_path)
             valid_ratio = float(np.count_nonzero(depth > 0)) / depth.size
         captured_at_ns = int(rgb_h.get('captured_at_ns', 0))
         if self.started_at is None:
@@ -238,7 +243,9 @@ class SessionWriter:
             if depth is not None:
                 dep_tum = np.round(depth * 5000.0).astype(np.uint16)  # TUM: 5000 = 1 m
                 self.tum_depth_lines.append('%s depth/%s.png\n' % (ts, ts))
-                cv2.imwrite(os.path.join(self.out_dir, 'depth', ts + '.png'), dep_tum)
+                tum_depth_path = os.path.join(self.out_dir, 'depth', ts + '.png')
+                cv2.imwrite(tum_depth_path, dep_tum)
+                self.bytes_written += os.path.getsize(tum_depth_path)
         if len(self.frames) - self._last_manifest_write >= 10:
             self._write_manifest()
             self._last_manifest_write = len(self.frames)
@@ -520,7 +527,8 @@ def discovery_loop(discovery_port, tcp_port, stop_event, discovered=None):
         sock.close()
 
 
-def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_event, bridge=None):
+def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_event, bridge=None,
+               max_bytes=0, min_free_bytes=0):
     if bridge is None:
         bridge = CaptureBridge(writer, DEFAULT_CALIBRATION, 'auto', False)
     W = lambda: bridge.writer
@@ -531,6 +539,8 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
     srv.settimeout(0.5)
     print('[接收] 监听 %s:%d，等待 S22+ 连接...' % (host, port), flush=True)
     t0 = time.monotonic()
+    last_free_check = 0.0
+    free_ok = True
     try:
         while not stop_event.is_set():
             try:
@@ -586,6 +596,20 @@ def run_server(writer, host, port, pair_tolerance, max_frames, seconds, stop_eve
                         break
                     if max_frames and len(W().frames) >= max_frames:
                         break
+                    # 磁盘预算保护：到达上限即正常收尾，避免无人值守录满磁盘
+                    if max_bytes and W().bytes_written >= max_bytes:
+                        print('[预算] 会话已写 %.0f MB，达到上限 %.0f MB，正常收尾'
+                              % (W().bytes_written / 1e6, max_bytes / 1e6), flush=True)
+                        stop_event.set()
+                        break
+                    if min_free_bytes and time.monotonic() - last_free_check >= 1.0:
+                        last_free_check = time.monotonic()
+                        free_ok = shutil.disk_usage(W().out_dir).free >= min_free_bytes
+                        if not free_ok:
+                            print('[预算] 磁盘剩余低于 %.2f GB，正常收尾'
+                                  % (min_free_bytes / 1e9), flush=True)
+                            stop_event.set()
+                            break
                     try:
                         msg = read_message(conn)
                     except socket.timeout:
@@ -704,6 +728,10 @@ def main(argv=None):
                     help='预览/控制 HTTP 端口，默认 8899；0 表示关闭')
     ap.add_argument('--max-frames', type=int, default=0)
     ap.add_argument('--seconds', type=float, default=0.0)
+    ap.add_argument('--max-gb', type=float, default=10.0,
+                    help='单个会话落盘上限（GB），默认 10，达到即正常收尾')
+    ap.add_argument('--min-free-gb', type=float, default=5.0,
+                    help='目标盘剩余空间下限（GB），默认 5，低于即正常收尾')
     args = ap.parse_args(argv)
 
     writer = SessionWriter(args.out, args.calibration, args.depth_mirror, args.tum)
@@ -729,7 +757,9 @@ def main(argv=None):
         preview_srv, _ = start_preview_http(bridge, args.preview_host, args.preview_port)
     try:
         run_server(writer, args.host, args.port, args.pair_tolerance,
-                   args.max_frames, args.seconds, stop, bridge)
+                   args.max_frames, args.seconds, stop, bridge,
+                   max_bytes=int(args.max_gb * 1e9) if args.max_gb > 0 else 0,
+                   min_free_bytes=int(args.min_free_gb * 1e9) if args.min_free_gb > 0 else 0)
     finally:
         stop.set()
         if preview_srv is not None:

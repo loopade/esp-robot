@@ -325,6 +325,60 @@ def check_manifest_io(base):
     print('[PASS] 采集期紧凑清单与遥测增量追加，收尾美化且回放一致')
 
 
+def check_disk_budget(base):
+    """磁盘预算上限/剩余空间下限触发正常收尾；无保护时该例会录满 20 帧。"""
+    out = os.path.join(base, 'budget')
+    port = 22000 + (os.getpid() % 1000)
+    stop = threading.Event()
+    writer = receiver.SessionWriter(out, receiver.DEFAULT_CALIBRATION)
+    t = threading.Thread(target=receiver.run_server,
+                         args=(writer, '127.0.0.1', port, 0.02, 0, 0.0, stop),
+                         kwargs={'max_bytes': 20_000}, daemon=True)
+    t.start()
+    for _ in range(50):
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                break
+        except OSError:
+            time.sleep(0.02)
+    msgs = [hello_msg('syn-budget', 'rgb')] + [rgb_msg(i, i * 33_333_333)
+                                              for i in range(1, 21)]
+    try:
+        send_to_port(port, msgs)
+    except OSError:
+        pass  # 收端达到预算后提前关闭连接
+    t.join(timeout=3)
+    assert stop.is_set(), '磁盘预算未触发收尾'
+    stats = writer.finish()
+    assert 1 <= stats['rgb_only'] < 20, stats
+    check_replay(out, expect_depth=False)
+    print('[PASS] 会话落盘上限触发正常收尾且清单可回放：%d/20 帧' % stats['rgb_only'])
+
+    out2 = os.path.join(base, 'free-space')
+    port2 = port + 1
+    stop2 = threading.Event()
+    writer2 = receiver.SessionWriter(out2, receiver.DEFAULT_CALIBRATION)
+    t2 = threading.Thread(target=receiver.run_server,
+                          args=(writer2, '127.0.0.1', port2, 0.02, 0, 0.0, stop2),
+                          kwargs={'min_free_bytes': 10**15}, daemon=True)
+    t2.start()
+    for _ in range(50):
+        try:
+            with socket.create_connection(('127.0.0.1', port2), timeout=0.2):
+                break
+        except OSError:
+            time.sleep(0.02)
+    try:
+        send_to_port(port2, [hello_msg('syn-free', 'rgb'), rgb_msg(1, 1_000_000_000)])
+    except OSError:
+        pass
+    t2.join(timeout=3)
+    assert stop2.is_set(), '磁盘剩余下限未触发收尾'
+    assert writer2.finish()['rgb_only'] == 0
+    assert os.path.exists(os.path.join(out2, 'manifest.json'))
+    print('[PASS] 目标盘剩余空间下限触发正常收尾，不写入任何帧')
+
+
 def main():
     base = tempfile.mkdtemp(prefix='b_capture_verify_')
     try:
@@ -400,6 +454,7 @@ def main():
         check_remote_control(base)
         check_nearest_pairing(base)
         check_manifest_io(base)
+        check_disk_budget(base)
 
         print('全部软件自测通过；该结果不替代 S22+ 真实设备验收。')
         return 0
