@@ -118,7 +118,7 @@ PC 接收端 `auto` 模式按手机上报的 `depth_mirror=horizontal` 翻转深
 - [ ] 先插后开、先开后插、拒绝授权、拔出再插、旋屏、退后台各至少一次；拔出释放两路句柄且 `generation` 递增
 - [ ] 前台连续运行 30 分钟、5 次重插；记录配对帧率、端点延迟 P50/P95、过期丢帧、温度、耗电、Wi-Fi 续令间隔
 - [ ] 电机停止与运行时各测一次是否掉 USB；单 USB-C 口 Host / 相机供电 / 手机充电三项分别实测
-- [ ] `telemetry.jsonl` 与帧时间轴、底盘/臂网关遥测（如同时录制）关联核对
+- [x] `telemetry.jsonl` 与帧时间轴关联核对：`python pc/b_capture/verify_telemetry.py <session_dir>` 校验 manifest 帧与遥测的 `generation` 对应、单调时钟与帧计数（按 App 重启分段）、`rgb_callback_fps` 与 `rgb_fps` 一致；随车会话中位 RGB 17 fps / 深度 30 fps、电量 54→44%、温度 24.5→27.4 °C、12 次 USB 重枚举未断流。底盘/臂网关遥测关联仍待同时录制
 
 ### 安全边界（首轮采用随车移动采集，项目主人 2026-12-26 确认）
 - [ ] 手机端不启用模型推理、自动导航与运动控制；机器人移动由既有人工/控制台链路按 `CONTROL_BASELINE.md`、`STOP_BEHAVIOR.md` 与 `GOOSE_ARCHITECTURE.md` 第 3.3 节执行，保留人工急停与断能方式
