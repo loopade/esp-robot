@@ -374,9 +374,15 @@ class Astra:
 
         calib = load_calibration()
         uid = ob_uid(dl, idx, ctypes.byref(err))
-        if uid and uid.decode(errors="replace") != calib.get("uid"):
-            raise RuntimeError(f"设备 uid {uid.decode()} 与标定文件 {calib.get('uid')} 不符，"
-                               "请确认插的是同一台相机")
+        uid = uid.decode(errors="replace") if uid else None
+        # SDK 的 device uid 由 USB 端口路径生成（如 MI_00#7&351a732&0&0000 -> 7351a73200000），
+        # 不是相机序列号；同一台相机换 USB 口就会变，不能当作「是不是同一台」的判据。
+        # 仅在显式要求严格核对时才拒绝，默认记录差异供追溯。
+        if uid and uid != calib.get("uid") and os.environ.get("ASTRA_STRICT_UID") == "1":
+            raise RuntimeError(f"设备 uid {uid} 与标定文件 {calib.get('uid')} 不符（严格模式）")
+        if uid and uid != calib.get("uid"):
+            print(f"[提示] SDK uid={uid} 与标定记录 {calib.get('uid')} 不同；"
+                  "该 uid 来自 USB 端口路径，换口即变，非设备序列号，继续按同型号出厂标定使用")
         return cls(lib, dev, calib)
 
     def _ensure_stream(self):
