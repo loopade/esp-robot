@@ -28,6 +28,14 @@ from .observation_tools import ObservationTools, tool_policies as observation_po
 # log_real_assets_fix_2026-12-25.md），因此这里正式注册，不再是"写了但没接"。
 from .vlm_tools import AskVLMTools, tool_policies as vlm_policies
 
+# 2026-12-26：底盘驱动（drive_chassis）正式接入 tool_profiles。此前底盘从未
+# 接入框架——EspBackend 只建了手臂的 ArmLink，park_by_text 等既有逻辑全部直接
+# 发 AUT1 UDP 包，绕开了工具调用层，这是用户 12-25 晚指出的架构级缺口。
+# chassis_tools.py 已经把底盘接上 backend.py 的 step_native/_step_chassis
+# 分流契约，这里注册后策略才能真正通过 Robot().call('drive_chassis', ...)
+# 驱动底盘，和 move_joints/ask_vlm 走同一条框架路径。
+from .chassis_tools import ChassisTools, tool_policies as chassis_policies
+
 # 关节序列工具：本臂位姿不可独立指定、夹爪无开度反馈，抓取轨迹只能走关节角。
 JOINTS_MODULE = ToolModule('joints', lambda session: JointTools(session.episode), joints_policies())
 # 只读观测工具：look(mode) / 点选式 locate(point|box)，语义见 GOOSE_ARCHITECTURE.md 第 6、8.1 节。
@@ -37,6 +45,9 @@ OBSERVATION_MODULE = ToolModule('observation',
 # VLM 开放式判断工具：ask_vlm，语义见 vlm_tools.py；和 observation 同一资源类
 # （perception，只读、可并行），不会和 look/locate 抢占资源队列。
 VLM_MODULE = ToolModule('ask_vlm', lambda session: AskVLMTools(session.episode), vlm_policies())
+# 底盘驱动工具：drive_chassis，语义见 chassis_tools.py；开环、mutates_world，
+# 和 joints 一样独占 episode 资源（不能和手臂动作并发执行）。
+CHASSIS_MODULE = ToolModule('chassis', lambda session: ChassisTools(session.episode), chassis_policies())
 
 
 def validate_cli(args):
@@ -55,7 +66,7 @@ def get_integration_spec():
     spec = build_gripper_spec(name="esp_robot", create_session=create_session,
                               validate_cli=validate_cli,
                               tool_profiles={"direct": (SKILLS_MODULE, OBSERVATION_MODULE,
-                                                        VLM_MODULE, GRIPPER_MODULE,
+                                                        VLM_MODULE, CHASSIS_MODULE, GRIPPER_MODULE,
                                                         JOINTS_MODULE, EPISODE_MODULE)})
     return replace(spec, execution_mode="replanning", allow_automatic_retry=False,
                    debug_modules=())

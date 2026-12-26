@@ -36,6 +36,7 @@ from uni_robot_agent.services.environment.snapshots import (  # noqa: E402
 
 from arm_link import ArmLink            # noqa: E402
 from camera import TwinCamera           # noqa: E402
+from chassis_link import ChassisLink    # noqa: E402
 
 # 同目录的解析 IK：它从 junction 的正式 URDF 读限位与几何，是唯一来源。
 _IK_PATH = os.path.join(os.path.dirname(__file__), 'ik_solver.py')
@@ -161,10 +162,15 @@ class EspBackend:
 
     def __init__(self, arm_host='127.0.0.1', arm_port=8888, camera_url='http://127.0.0.1:8899',
                  camera=CAM, task='把红色积木放到蓝色积木旁', episode_id='esp-twin',
-                 speed_scale=1.0, depth_enabled=True):
+                 speed_scale=1.0, depth_enabled=True,
+                 chassis_host=None, chassis_port=4210):
         self.link = ArmLink(arm_host, arm_port, speed_scale=speed_scale)
         self.camera_source = TwinCamera(camera_url, camera)
         self.depth_enabled = bool(depth_enabled)
+        # 底盘可选、默认关闭（chassis_host=None）：不传就和改动前逐字节一样的行为，
+        # 不影响任何既有只用手臂的场景/回归。传了才建立 ChassisLink，同一套 AUT1
+        # 协议孪生/真机通用（host 127.0.0.1 → 孪生，真机履带车 IP → 真机）。
+        self.chassis = ChassisLink(chassis_host, chassis_port) if chassis_host else None
         self.episode_id = episode_id
         self.task = task
         self.state_version = 0
@@ -370,10 +376,15 @@ class EspBackend:
         return self.step_pose(command)
 
     def step_native(self, command):
-        """执行单个关节目标（6 个弧度值）。关节序列工具把抓取轨迹拆成一串这样的步。
+        """执行一个 native 命令。按 ``values`` 长度分流（框架的 NativeCommand
 
-        和 step_pose 的 joints 分支共用同一套固件协议、到位判据与回执，不另开通道。
+        没有可用的子类型字段，这是适配层自己的分流约定，不是框架协议）：
+        3 个值 = [left,right,duration_s] 底盘开环驱动；6 个值 = 手臂关节弧度
+        （关节序列工具把抓取轨迹拆成一串这样的步，和 step_pose 的 joints
+        分支共用同一套固件协议、到位判据与回执，不另开通道）。
         """
+        if len(command.values) == 3:
+            return self._step_chassis(command)
         try:
             self.validate_commands([command], 'parallel')
         except Exception as error:
@@ -397,6 +408,33 @@ class EspBackend:
                                         'telemetry_age_s': _round(self.link.telemetry_age_s()),
                                         'firmware_rejected_goals': (telemetry or {}).get('rejected_goals', 0)})
 
+    def _step_chassis(self, command):
+        """执行一次底盘开环驱动：values=[left,right,duration_s]。
+
+        刻意不声称到达了哪里——底盘没有里程计/定位反馈，不得把仿真真值偷递
+        给策略冒充感知结果（FACTS.md「只读观测」纪律）。位置必须由策略在
+        停车后用 look()/locate() 重新观测确认，和既有的 park_by_text 纪律一致。
+        """
+        if self.chassis is None:
+            return StepReceipt(accepted=False, state=self.read_state(),
+                               diagnostics={'reason': '底盘未启用（EspBackend 未传 chassis_host）'},
+                               execution_outcome='none', stop_confirmed=True)
+        try:
+            left, right, duration_s = (float(v) for v in command.values)
+        except (TypeError, ValueError) as error:
+            return StepReceipt(accepted=False, state=self.read_state(),
+                               diagnostics={'reason': 'values 必须是 [left,right,duration_s] 三个数: %s' % error},
+                               execution_outcome='none', stop_confirmed=True)
+        receipt = self.chassis.drive(left, right, duration_s)
+        self.state_version += 1
+        self.native_steps += 1
+        return StepReceipt(accepted=True, state=self.read_state(),
+                           execution_outcome='unknown',
+                           stop_confirmed=True,
+                           diagnostics={'elapsed_s': round(receipt['elapsed_s'], 2),
+                                        'packets_sent': receipt['packets_sent'],
+                                        'left': left, 'right': right,
+                                        'note': '开环驱动，不代表到达某个位置，需配合 look/locate 重新定位'})
     def preview_joints(self, commands):
         return {'accepted': True, 'previews': [dict(c) for c in commands]}
 

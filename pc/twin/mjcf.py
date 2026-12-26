@@ -500,19 +500,33 @@ class SceneBuilder:
         # 软体（flex）的弹性在 implicit/implicitfast 下不再隐式积分，MuJoCo 会直接拒绝加载；
         # 场景里一旦有软体，积分器必须由 scene 显式给出（默认场景仍是 implicitfast）。
         integrator = physics.get('integrator', 'implicitfast')
+        # 相机近裁剪面（scene.physics.znear，可选）：MuJoCo 的 <visual><map znear=.../> 是相对
+        # model.stat.extent（整个场景包围盒尺度）的比例，不是绝对米数。默认不写时沿用 MuJoCo
+        # 自己的隐式默认值 0.01——对只有一张桌子的小场景（extent~1.3m）换算成约 1.3cm，够用；
+        # 但本仓库 2026-12-26 新增的多房间大场景（extent~25m，含整间公寓）换算出来会变成约
+        # 25cm 的近裁剪面，比近场抓取观测的工作距离（约 15~25cm）还远，会把近处物体整个裁掉、
+        # 渲染不出来（已用 .workbuddy/tmp/diag_znear_check.py 数值核实：apartment 的
+        # effective_znear_m 精确等于当时观测到的"最近深度"读数，证实正是这个裁剪面在起作用，
+        # 不是相机朝向或遮挡问题）。只在 scene 显式给出 znear 时才覆盖，不改变任何既有场景的
+        # 渲染行为。
+        znear_line = ''
+        if physics.get('znear') is not None:
+            znear_line = ' znear="%s"' % physics['znear']
         lines = ['<mujoco model="esp_robot_twin">',
                  '  <compiler angle="radian" meshdir="%s" autolimits="false" inertiafromgeom="false"/>'
                  % _escape(self.meshdir),
                  '  <option timestep="%s" integrator="%s" cone="elliptic" impratio="10"/>'
                  % (physics['timestep'], integrator),
                  '  <visual><global offwidth="1280" offheight="960"/><quality shadowsize="2048"/>'
-                 '<headlight ambient="0.3 0.3 0.3" diffuse="0.55 0.55 0.55" specular="0.1 0.1 0.1"/></visual>']
+                 '<headlight ambient="0.3 0.3 0.3" diffuse="0.55 0.55 0.55" specular="0.1 0.1 0.1"/>'
+                 '<map%s/></visual>' % znear_line]
         lines += self._assets()
         lines += self._world_lines()
         lines += self._equality_lines()
         lines += self._actuator_lines()
         lines.append('</mujoco>')
         return '\n'.join(lines)
+
 
 
 def _yaw_quat(yaw_deg):

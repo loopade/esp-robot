@@ -51,7 +51,7 @@
       0.0036,
       0.0027
     ],
-    "active": "cad",
+    "active": "goose",
     "mounts": {
       "cad": {
         "link": "base_link",
@@ -66,7 +66,7 @@
           -0.5018932453568251,
           -0.48818726361923853
         ],
-        "source": "沿用 pc/twin/scene_mobility.json 的任务 T 专用 assumed 车载相机位（非手眼标定），本场景只做移动/建图探索，不是标定证据"
+        "source": "沿用 pc/twin/scene_mobility.json 的任务 T 专用 assumed 车载相机位（非手眼标定），仅用于本场景的多房间导航/建图探索验证（verify_apartment_mobility.py），不用于抓取观测"
       },
       "mast": {
         "link": "base_link",
@@ -82,6 +82,11 @@
           -0.640856
         ],
         "source": "提案（未实施），沿用 scene_mobility.json 同款占位"
+      },
+      "goose": {
+        "link": "camera_optical_frame",
+        "from_optical_frame": true,
+        "source": "[2026-12-26 更新] 原样抄自 scene_goose.json：相机挂在 URDF 的 camera_optical_frame link 下（真实的手眼/J6 装机位），位姿由关节链正解给出、随 J6，不再用 assumed quat/pos。这是 M4 抓取管线全程使用、已验证可用的近场观测相机（grasp_demo.py/verify_gp.py 等），不是导航用的 cad 占位相机。改为 active=goose 的原因：本场景新增的连续抓取流程（policies/continuous_demo.py）需要停车后能看清面前的目标块，实测 cad 相机在停车点完全看不到地面附近的小物体（视野朝向/位置是为多房间导航标定的，不是近场抓取视角）；cad/mast 两个挂载仍保留在 mounts 里供 verify_apartment_mobility.py 的建图探索按需切换，但默认 active 改为抓取需要的 goose。"
       }
     }
   },
@@ -145,10 +150,25 @@
       "夹爪主动齿轮_1",
       "夹爪从动齿轮_1"
     ],
-    "note": "沿用 scene_mobility.json 同款夹爪自碰撞豁免设置，本场景不做抓取，仅为复用同一 MJCF 生成管线保留"
+    "note": "沿用 scene_mobility.json 同款夹爪自碰撞豁免设置；[2026-12-26 更新] 本场景新增了一个可抓取目标块（见 objects 的 block 条目），jaw_pad/grasp_weld 两块原样抄自 scene_goose.json（已验证成功抓取的标定配置），用于对齐物理使抓取标定可复用——grasp_weld 默认不激活，本项目现有抓取链路（trajectory.py 标定）走纯摩擦持物、不依赖这个 weld 机制，这里只是把配置项对齐，不代表启用了 weld 抓握",
+    "jaw_pad": {
+      "friction": [2.0, 0.1, 0.001],
+      "condim": 4,
+      "solref": [0.004, 1.0]
+    },
+    "jaw_pad_note": "原样抄自 scene_goose.json：指垫等效接触参数（assumed，详见 scene_goose.json 同字段出处说明），本场景抄录目的是让新增的可抓取 block 复用同一套已验证抓取物理，不是本场景独立标定的新结论",
+    "grasp_weld": {
+      "body1": "夹爪主动齿轮_1",
+      "solref": [0.004, 1.0],
+      "solimp": [0.95, 0.99, 0.001, 0.5, 2.0],
+      "note": "原样抄自 scene_goose.json；默认不激活，本项目当前抓取标定（trajectory.py）走纯摩擦持物未使用这个机制，这里只是物理/碰撞配置对齐，不代表启用"
+    }
   },
   "physics": {
-    "timestep": 0.002
+    "timestep": 0.001,
+    "integrator": "discrete",
+    "znear": 0.0002,
+    "note": "[2026-12-26 更新] 原为 timestep=0.002、默认 implicitfast 积分器；为了让新增的可抓取 block 复用 scene_goose.json 已验证的抓取物理标定，原样对齐为 timestep=0.001 + discrete 积分器（抄自 scene_goose.json）。改动前后都用 verify_apartment_mobility.py 跑过移动物理回归，确认底盘移动行为未被这次物理参数改动破坏。znear=0.0002 是本场景独有的新增字段（mjcf.py 2026-12-26 新增的可选支持，不传时所有既有场景行为不变）：实测发现本场景整体空间尺度（model.stat.extent≈25.4m，含整间公寓）会让 MuJoCo 按比例自动放大相机近裁剪面到约 0.254m，超过了近场抓取观测的工作距离（约0.15~0.25m），导致停车后面前的目标块被裁剪面整个裁掉、完全不渲染（用 .workbuddy/tmp/diag_znear_check.py 数值核实，effective_znear_m 精确等于当时观测到的'最近深度'读数）。0.0002 对应约 5mm 的绝对近裁剪距离，远小于工作距离，不影响其它渲染。"
   },
   "fixture_cameras": [],
   "platforms": [
@@ -399,6 +419,38 @@
       ],
       "static": true,
       "source": "真实网格（非占位几何体拼接）：Objaverse（https://objaverse.allenai.org/，CC BY 4.0），经 Python 包 objaverse（pip/uv 安装，调用 objaverse.load_lvis_annotations() 按 LVIS 类别名取 UID，objaverse.load_objects() 下载官方 .glb），再用 trimesh 转换/简化为 .obj（MuJoCo 原生支持的网格格式），最终文件见 pc/twin/meshes/furniture/*.obj，转换参数见同目录 convert_report.json。限制（如实记录，不隐瞒）：Objaverse 原始资产不带公制尺度标定，也没有统一的上方向约定（本资产中 bed/wardrobe/sofa/bookcase/coffee_table 均按 glTF 默认的 Y-up 假设处理，该假设未逐一独立验证，只是按多数资产符合「落地面≈0」的经验做的归一化）；因此这里的缩放是按常见家具尺寸（如双人床长2.0m、衣柜高1.8m）反推的比例，不是对这个具体网格的实测或已知真实尺寸。碰撞仍用长方体代理（和此前 box/compound 版本同样的工程简化），真实网格只用于可见外形/视觉识别，不参与物理碰撞精算。详见 .workbuddy/tmp/log_real_assets_fix_2026-12-25.md。"
+    },
+    {
+      "name": "block",
+      "shape": "box",
+      "half_extent": [
+        0.02,
+        0.007,
+        0.08
+      ],
+      "pos": [
+        3.54,
+        0.06,
+        0.08
+      ],
+      "mass": 0.005,
+      "rgba": [
+        0.85,
+        0.1,
+        0.1,
+        1.0
+      ],
+      "friction": [
+        2.0,
+        0.1,
+        0.001
+      ],
+      "yaw": 0.0,
+      "solref": [
+        0.004,
+        1.0
+      ],
+      "source": "[2026-12-26 新增] 仿真探索用的假设布局，不是真实测绘数据。几何/质量/摩擦/solref 原样抄自 scene_goose.json 的 block（已验证可成功抓取的标定物体）；rgba 改为纯红（0.85,0.1,0.1），不是抄自 goose（goose 原色是米黄 (0.95,0.86,0.62)，核实后发现米黄不满足 grounding.py 任何一条颜色规则，连红色规则都不满足——改成这组红色是为了让 locate(text=\"红色方块\") 真的能用 grounding.py 既有的确定性颜色匹配找到它，不是凭空选的）。世界坐标：停车参考点 x≈3.3,y≈0（已用 verify_apartment_mobility.py 的 MAP2 步骤实测验证，开到 x≈3.3~3.9,y≈0.1 附近，新物理参数下实测直行速度约0.0706m/s）。本块放在停车点前方约0.24m、左侧0.06m（与 scene_goose.json 里 robot=[0,0,0] 时 block=[0.24,0.06,0.08] 的局部偏移一致），只要底盘最终停在参考点附近且朝向不变，夹爪-物体的局部几何关系就和已验证场景接近——但底盘是开环驱动，实际停点必有偏差，这正是策略必须停车后用 locate() 重新观测而不能预测坐标的原因。已核实与客厅家具碰撞体的间距：furn_coffee_table 中心[3.0,1.0]半宽[0.335,0.6]（y范围[0.4,1.6]，与本块 y=0.06 不重叠）；furn_sofa 中心[4.5,-1.3]半宽[0.78,1.0]（y范围[-2.3,-0.3]，与本块 y=0.06 不重叠）；furn_wardrobe 在主卧，x=1.0 远离。底盘从主卧(0,0)沿+X直行途经门洞 x=1.5,y∈[-0.45,0.45]（本块y=0.06在门洞范围内），到客厅后继续直行即可接近本块，不需要转弯。"
     }
   ],
   "rooms": {
