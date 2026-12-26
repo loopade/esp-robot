@@ -33,6 +33,7 @@ SESSION_SCHEMA = 'esp_observation_session_v1'
 WIRE_SCHEMA = 'esp_bcapture_v1'
 DISCOVERY_GROUP = '239.255.42.99'  # 复用项目既有 IPv4 多播组（chassis/README.md 第 6 节）
 DISCOVERY_PORT = 4212              # 独立于 4210 指令与 4211 遥测/发现，避免污染控制台设备列表
+PREVIEW_PORT = 8897                # 本地预览/控制 HTTP；8899 归孪生服务，见 CONTROL_BASELINE.md 第 3 节
 MAGIC = b'ESPB'
 HEADER_STRUCT = struct.Struct('>4sI')  # magic, header_len
 CRC_STRUCT = struct.Struct('>I')
@@ -724,8 +725,8 @@ def main(argv=None):
     ap.add_argument('--no-discovery', action='store_true', help='关闭手机自动发现')
     ap.add_argument('--preview-host', default='127.0.0.1',
                     help='预览/控制 HTTP 绑定地址，默认仅本机回环')
-    ap.add_argument('--preview-port', type=int, default=8899,
-                    help='预览/控制 HTTP 端口，默认 8899；0 表示关闭')
+    ap.add_argument('--preview-port', type=int, default=PREVIEW_PORT,
+                    help='预览/控制 HTTP 端口，默认 8897；0 表示关闭')
     ap.add_argument('--max-frames', type=int, default=0)
     ap.add_argument('--seconds', type=float, default=0.0)
     ap.add_argument('--max-gb', type=float, default=10.0,

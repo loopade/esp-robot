@@ -17,10 +17,9 @@ llama.cpp（Vulkan 版，winget 装）+ ModelScope 下载的
 unsloth/Qwen2.5-VL-3B-Instruct-GGUF（Q4_K_M + mmproj-BF16），
 ``llama-server`` 提供 OpenAI 兼容接口。
 
-端口说明：任务 I 之前验证过 8080（vision）/8081（text）。2026-12-24 复用时已用
-``netstat``/进程列表核实 8080 当前空闲（无 LISTENING、无 llama 进程），本模块
-默认端口沿用 8080；若后续与其他并发任务冲突，可用环境变量
-``VLM_JUDGE_ENDPOINT`` 覆盖到其他端口（如 8082），不需要改代码。
+端口说明：默认 8082（本机 llama-server 的 OpenAI 兼容端点）。8080 归控制中心
+Web，8081 归 OTA 固件服务，见 CONTROL_BASELINE.md 第 3 节；需用其他端口时
+以环境变量 ``VLM_JUDGE_ENDPOINT`` 覆盖，不需要改代码。
 
 依赖：核心 ``ask()`` 只用标准库（urllib/json/base64），不要求 cv2/PIL/numpy/
 requests——这台机器上这些包当前都不是开箱可用的，核心调用链刻意不依赖它们。
@@ -39,7 +38,7 @@ import urllib.request
 SCHEMA = 'esp_vlm_judge_v1'
 
 DEFAULT_ENDPOINT = os.environ.get(
-    'VLM_JUDGE_ENDPOINT', 'http://127.0.0.1:8080/v1/chat/completions')
+    'VLM_JUDGE_ENDPOINT', 'http://127.0.0.1:8082/v1/chat/completions')
 DEFAULT_MODEL = os.environ.get('VLM_JUDGE_MODEL', 'qwen25vl')
 DEFAULT_TIMEOUT = 180
 

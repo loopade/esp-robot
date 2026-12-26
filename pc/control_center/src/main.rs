@@ -16,7 +16,7 @@ const CONTROL_DESTINATION: &str = "239.255.42.99:4210";
 const TELEMETRY_BIND: &str = "0.0.0.0:4211";
 const WEB_BIND: &str = "127.0.0.1:8080";
 /// 任务 B 采集接收端的本机预览/命令代理目标；不接受网页传入的 host，避免任意 host 转发。
-const CAPTURE_BASE: &str = "127.0.0.1:8899";
+const CAPTURE_BASE: &str = "127.0.0.1:8897";
 const DISCOVERY_BIND: &str = "0.0.0.0:4209";
 /// 固件下载单独开一个对外端口：控制面继续只监听 127.0.0.1，局域网只能拿到镜像。
 const FIRMWARE_BIND: &str = "0.0.0.0:8081";
@@ -421,7 +421,7 @@ fn web() -> io::Result<()> {
                     "devices": telemetry.devices
                 })));
             }
-            // 任务 B 采集预览与远程启停：只读代理到固定本机 8899，不转发任意 host。
+            // 任务 B 采集预览与远程启停：只读代理到固定本机 8897，不转发任意 host。
             (&Method::Get, "/api/capture/status") => match capture_proxy("GET", "/api/status", None) {
                 Ok((200, ct, body)) => {
                     let _ = request.respond(raw_response(200, &ct, body));

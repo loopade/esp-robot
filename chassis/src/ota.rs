@@ -1,6 +1,6 @@
 //! Wi-Fi 固件升级（OTA）。
 //!
-//! 常驻监听 UDP 4220，收到 `{"type":"ota","url":"http://<pc>:8080/firmware/latest.bin"}`
+//! 常驻监听 UDP 4220，收到 `{"type":"ota","url":"http://<pc>:8081/firmware/latest.bin"}`
 //! 后把镜像写进**另一个** OTA 槽，写完切换 boot 分区并重启。分区表是双槽布局
 //! （见 `partitions.csv`），升级期间正在跑的固件始终完好，写坏了还能退回去。
 //!

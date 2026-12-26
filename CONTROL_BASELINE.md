@@ -41,6 +41,47 @@
 
 注意：底盘与机械臂共用 `:4211`，代码里两个非 hello 包可能交替覆盖同一个 payload。这是后续任务 D 要修的现状，不是本快照要改的内容。
 
+### 当前有效端口分配（唯一权威）
+
+上表保留 2026-11-27 快照原貌；下表是当前所有工具的端口分配，新增服务前须先查本表，禁止与已有监听端口复用。出处写源码常量名，便于复核。
+
+设备侧（固件与手机 App 已固化，不随 PC 配置改动）
+
+| 端口 | 地址/协议 | 用途 | 出处 |
+|---|---|---|---|
+| 8888 | UDP `<ESP32 IP>:8888` | 机械臂关节目标（PC→ESP32） | `shared_protocol/src/lib.rs::ARM_UDP_PORT`、`arm/src/control.rs::UDP_BIND_ADDR` |
+| 4220 | UDP `<ESP32 IP>:4220` | OTA 命令（PC→ESP32） | `chassis/src/ota.rs::COMMAND_PORT` |
+| 4209 | UDP `239.255.42.99` | 设备发现 hello（ESP32→PC） | `shared_protocol/src/lib.rs::DISCOVERY_PORT` |
+| 4210 | UDP `239.255.42.99` | 底盘 AUT1 控制（PC→ESP32） | `shared_protocol/src/lib.rs::CHASSIS_CONTROL_PORT` |
+| 4211 | UDP `239.255.42.99` | 底盘/机械臂遥测与臂 hello（ESP32→PC） | `shared_protocol/src/lib.rs::CHASSIS_TELEMETRY_PORT`、`arm/src/control.rs::TELEMETRY_MULTICAST` |
+| 4212 | UDP `239.255.42.99` | 任务 B 采集发现 probe/offer（手机↔PC） | `pc/b_capture/receiver.py::DISCOVERY_PORT`、`android_capture/app/src/main/java/com/esprobot/capture/Discovery.java::PORT` |
+
+PC 常驻与会话服务（TCP，除注明外仅绑定 `127.0.0.1`）
+
+| 端口 | 绑定 | 用途 | 出处 |
+|---|---|---|---|
+| 8080 | `127.0.0.1` | 控制中心 Web 与 `/api/capture/*` 代理 | `pc/control_center/src/main.rs::WEB_BIND` |
+| 8081 | `0.0.0.0` | OTA 固件下载，唯一对局域网开放 | `pc/control_center/src/main.rs::FIRMWARE_BIND` |
+| 8082 | `127.0.0.1` | 本地 VLM（llama-server OpenAI 兼容端点） | `pc/rua_esp/vlm_judge.py::DEFAULT_ENDPOINT`（可用 `VLM_JUDGE_ENDPOINT` 覆盖） |
+| 8890 | `127.0.0.1` | 常驻回放 monitor | `pc/rua_esp/grasp_demo.py::REPLAY_PORT` |
+| 8891 | `127.0.0.1` | episode 实时 monitor | `pc/rua_esp/grasp_demo.py::LIVE_PORT` |
+| 8892 | `127.0.0.1` | `live_view.py` 三路实时画面 | `pc/rua_esp/live_view.py::PORT` |
+| 8897 | `127.0.0.1` | 任务 B 采集预览/控制 HTTP | `pc/b_capture/receiver.py::PREVIEW_PORT`、`pc/control_center/src/main.rs::CAPTURE_BASE` |
+| 8898 | `0.0.0.0` | 任务 B 采集 TCP 帧流（手机→PC） | `pc/b_capture/receiver.py::main --port`、`android_capture/.../CaptureActivity.java::DEFAULT_PORT` |
+| 8899 | `127.0.0.1` | 孪生 HTTP（`/capture`、`/state`、`/stream.mjpg`） | `pc/twin/server.py::--view-port` |
+
+按需工具与测试临时端口
+
+| 端口 | 用途 | 出处 |
+|---|---|---|
+| 8889/UDP | ROS 2 机械臂桥本地收包绑定 | `pc/arm_stack/ros2_ws/src/arm_control/arm_control/servo_driver_node.py` 的 `esp32_udp_bind_port` |
+| 8765/TCP | `arm/` 独立 HTTP bridge（`127.0.0.1`） | `arm/README.md` |
+| 18760/TCP | uni-robot-agent 环境服务（每 episode 重启） | `pc/rua_esp/serve.py::--port` |
+| 27182/TCP | Fusion MCP（`127.0.0.1`） | `TWIN_ASSETS.md` |
+| 8900–8919/TCP | `verify_observation.py` 临时孪生端口扫描 | `pc/rua_esp/verify_observation.py::PORT_SCAN_RANGE` |
+| 19000+/21000+/22000+/24000+ | `verify_receiver.py` 按 PID 选测试端口 | `pc/b_capture/verify_receiver.py` |
+| 临时 UDP（bind 0） | `verify_twin*.py` 自测收发 | `pc/twin/verify_twin_mobility.py::udp_socket` |
+
 ## 4. 底盘控制包（11 字节）
 
 `[源码]` 布局来自 `pc/control_center/src/main.rs::packet` 与 `chassis/src/main.rs::parse_packet`：

@@ -19,7 +19,7 @@
 
 ## 协议 esp_bcapture_v1
 
-TCP 单连接（手机为客户端，PC 为服务端，默认端口 **8898**，与现有 8080/8081/8888/8890/8891 不冲突）。每条消息：
+TCP 单连接（手机为客户端，PC 为服务端，默认端口 **8898**；全项目端口分配见 `CONTROL_BASELINE.md` 第 3 节）。每条消息：
 
 ```
 magic(4B "ESPB") | header_len(u32 BE) | header(UTF-8 JSON) | payload | crc32(u32 BE, 覆盖 header+payload)
@@ -32,7 +32,7 @@ RGB 帧：`encoding=jpeg`，640×480，附 `calibration_id`、`width/height/stri
 
 手机发现 PC 后即建立并维持 TCP 长连接、自动开始 RGB-D 双流采集，并自动重连（不等待出帧，无界面参数，见下节）。PC→手机命令在同一连接上以一行紧凑 JSON 发送：`{"cmd":"start"}` / `{"cmd":"stop"}`，与二进制 `ESPB` 帧互不混淆；手机收到后启停相机并回 `hello` 更新 `capture_active`。
 
-PC 接收端另开**仅绑定 127.0.0.1:8899** 的本地预览/控制 HTTP：`GET /api/status`、`GET /api/preview.jpg`（直接转发手机最新 JPEG，不重编码，超过 3 s 返回 204）、`POST /api/control {"action":"start"|"stop"}`。控制中心 `127.0.0.1:8080` 通过固定同源代理 `/api/capture/*` 访问它，不接受网页传入 host，不向局域网开放写接口。采集链路只读，不发送任何底盘/机械臂控制包，控制权仍由现有 Web 控制台独占（架构第 3.3 节）。
+PC 接收端另开**仅绑定 127.0.0.1:8897** 的本地预览/控制 HTTP（8899 归孪生服务；端口分配见 `CONTROL_BASELINE.md` 第 3 节）：`GET /api/status`、`GET /api/preview.jpg`（直接转发手机最新 JPEG，不重编码，超过 3 s 返回 204）、`POST /api/control {"action":"start"|"stop"}`。控制中心 `127.0.0.1:8080` 通过固定同源代理 `/api/capture/*` 访问它，不接受网页传入 host，不向局域网开放写接口。采集链路只读，不发送任何底盘/机械臂控制包，控制权仍由现有 Web 控制台独占（架构第 3.3 节）。
 
 PC 按 `captured_at_ns` 最近邻有界配对（`--pair-tolerance` 默认 0.02 s）；超时未配对的 RGB 仍落盘并标 `pair_timeout`，不填背景或零点深度。深度落盘为 float32 米 `.npy`，uint16 毫米值精确无损；RGB 直接落手机原始 JPEG，不解码重编码 PNG；可选 `--tum` 以同卷硬链接导出 RTAB-Map 彩色图，不再重复占用磁盘。接收端默认受磁盘预算保护：单会话落盘上限 `--max-gb 10`、目标盘剩余下限 `--min-free-gb 5`，任一触发即正常收尾并写 `manifest.json`，避免无人值守录满磁盘；压测需要更长录制时显式调大上限，且不要依赖无上限录制。
 
@@ -76,7 +76,7 @@ Android 无法让 App 自己安装自己，无线 adb 也须先有一次 USB 授
 ```bash
 pc/b_capture/start_capture.bat
 ```
-脚本启动接收端、自动发现与本机 8899 预览服务，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
+脚本启动接收端、自动发现与本机 8897 预览服务，会话落在 `.workbuddy/tmp/b_sessions/b-<时间>/`。
 
 **零参数操作**（控制与观测都在 PC，符合架构第 3.3 节「手机屏幕不可见」）：
 
